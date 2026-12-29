@@ -1,0 +1,1686 @@
+diff --git a/Telegram/Telegram-iOS/en.lproj/Localizable.strings b/Telegram/Telegram-iOS/en.lproj/Localizable.strings
+index ca179ac6..6a38ea89 100644
+--- a/Telegram/Telegram-iOS/en.lproj/Localizable.strings
++++ b/Telegram/Telegram-iOS/en.lproj/Localizable.strings
+@@ -17776,3 +17776,12 @@ Error: %8$@";
+ "Wallet.Staking.ErrorNothingStaked" = "You have no staked Grams.";
+ "Wallet.Staking.ErrorUnreachable" = "Couldn't reach the staking pool. Please try again.";
+ "Wallet.Staking.ErrorInsufficientFunds" = "You need at least %@ in your wallet for this operation. Most of the fee comes back.";
++
++"Conversation.SendMessage.FinishLater" = "Finish Later";
++"Chat.ShelvedDraft.Title" = "Draft";
++"Chat.ShelvedDraft.ReplyTitle" = "Draft · Reply to “%@”";
++"Chat.ShelvedDraft.Delete" = "Delete Draft";
++"Chat.ShelvedDraft.Deleted" = "Draft deleted.";
++"Chat.ShelvedDraft.Swapped" = "The text you were writing is now a draft.";
++"Chat.ShelvedDraft.ReplyReplaced" = "The draft's reply replaced the one you selected.";
++"Chat.ShelvedDraft.Limit" = "You can keep up to %@ drafts in a chat. Finish or delete one first.";
+diff --git a/submodules/ChatInterfaceState/BUILD b/submodules/ChatInterfaceState/BUILD
+index 29d4ed12..4b720711 100644
+--- a/submodules/ChatInterfaceState/BUILD
++++ b/submodules/ChatInterfaceState/BUILD
+@@ -33,6 +33,7 @@ swift_library(
+     ]),
+     deps = [
+         ":ChatInterfaceState",
++        "//submodules/AccountContext:AccountContext",
+         "//submodules/TelegramCore:TelegramCore",
+     ],
+ )
+diff --git a/submodules/ChatInterfaceState/Sources/ChatInterfaceState.swift b/submodules/ChatInterfaceState/Sources/ChatInterfaceState.swift
+index e50d5d39..2c224752 100644
+--- a/submodules/ChatInterfaceState/Sources/ChatInterfaceState.swift
++++ b/submodules/ChatInterfaceState/Sources/ChatInterfaceState.swift
+@@ -509,6 +509,27 @@ public final class ChatInterfaceState: Codable, Equatable {
+         }
+     }
+     
++    /// A message put aside with Finish Later: kept on this device, above the chat's input field, until it is taken back
++    /// into the field or deleted. Unlike the chat's draft, it is not synchronized.
++    public struct ShelvedDraft: Codable, Equatable {
++        public let id: Int64
++        public let inputState: ChatTextInputState
++        public let disableUrlPreviews: [String]
++        public let replyMessageSubject: ReplyMessageSubject?
++        public let sendMessageEffect: Int64?
++        
++        public init(id: Int64, inputState: ChatTextInputState, disableUrlPreviews: [String], replyMessageSubject: ReplyMessageSubject?, sendMessageEffect: Int64?) {
++            self.id = id
++            self.inputState = inputState
++            self.disableUrlPreviews = disableUrlPreviews
++            self.replyMessageSubject = replyMessageSubject
++            self.sendMessageEffect = sendMessageEffect
++        }
++    }
++    
++    /// How many drafts a chat keeps aside at once.
++    public static let maxShelvedDrafts = 5
++    
+     public let timestamp: Int32
+     public let composeInputState: ChatTextInputState
+     public let composeDisableUrlPreviews: [String]
+@@ -525,6 +546,8 @@ public final class ChatInterfaceState: Codable, Equatable {
+     public let inputLanguage: String?
+     public let sendMessageEffect: Int64?
+     public let postSuggestionState: PostSuggestionState?
++    /// Newest first.
++    public let shelvedDrafts: [ShelvedDraft]
+     
+     public var synchronizeableInputState: SynchronizeableChatInputState? {
+         // Content-aware emptiness (NOT flat-text): a media/table block has empty `inputText.string` but IS
+@@ -634,9 +657,10 @@ public final class ChatInterfaceState: Codable, Equatable {
+         self.inputLanguage = nil
+         self.sendMessageEffect = nil
+         self.postSuggestionState = nil
++        self.shelvedDrafts = []
+     }
+     
+-    public init(timestamp: Int32, composeInputState: ChatTextInputState, composeDisableUrlPreviews: [String], replyMessageSubject: ReplyMessageSubject?, forwardMessageIds: [EngineMessage.Id]?, forwardOptionsState: ChatInterfaceForwardOptionsState?, editMessage: ChatEditMessageState?, selectionState: ChatInterfaceSelectionState?, messageActionsState: ChatInterfaceMessageActionsState, historyScrollState: ChatInterfaceHistoryScrollState?, mediaRecordingMode: ChatTextInputMediaRecordingButtonMode, mediaDraftState: ChatInterfaceMediaDraftState?, silentPosting: Bool, inputLanguage: String?, sendMessageEffect: Int64?, postSuggestionState: PostSuggestionState?) {
++    public init(timestamp: Int32, composeInputState: ChatTextInputState, composeDisableUrlPreviews: [String], replyMessageSubject: ReplyMessageSubject?, forwardMessageIds: [EngineMessage.Id]?, forwardOptionsState: ChatInterfaceForwardOptionsState?, editMessage: ChatEditMessageState?, selectionState: ChatInterfaceSelectionState?, messageActionsState: ChatInterfaceMessageActionsState, historyScrollState: ChatInterfaceHistoryScrollState?, mediaRecordingMode: ChatTextInputMediaRecordingButtonMode, mediaDraftState: ChatInterfaceMediaDraftState?, silentPosting: Bool, inputLanguage: String?, sendMessageEffect: Int64?, postSuggestionState: PostSuggestionState?, shelvedDrafts: [ShelvedDraft]) {
+         self.timestamp = timestamp
+         self.composeInputState = composeInputState
+         self.composeDisableUrlPreviews = composeDisableUrlPreviews
+@@ -653,6 +677,7 @@ public final class ChatInterfaceState: Codable, Equatable {
+         self.inputLanguage = inputLanguage
+         self.sendMessageEffect = sendMessageEffect
+         self.postSuggestionState = postSuggestionState
++        self.shelvedDrafts = shelvedDrafts
+     }
+     
+     public init(from decoder: Decoder) throws {
+@@ -729,6 +754,7 @@ public final class ChatInterfaceState: Codable, Equatable {
+         self.inputLanguage = try? container.decodeIfPresent(String.self, forKey: "inputLanguage")
+         self.sendMessageEffect = try? container.decodeIfPresent(Int64.self, forKey: "sendMessageEffect")
+         self.postSuggestionState = try? container.decodeIfPresent(PostSuggestionState.self, forKey: "postSuggestionState")
++        self.shelvedDrafts = (try? container.decodeIfPresent([ShelvedDraft].self, forKey: "shelvedDrafts")) ?? []
+     }
+     
+     public func encode(to encoder: Encoder) throws {
+@@ -788,6 +814,9 @@ public final class ChatInterfaceState: Codable, Equatable {
+         
+         try container.encodeIfPresent(self.sendMessageEffect, forKey: "sendMessageEffect")
+         try container.encodeIfPresent(self.postSuggestionState, forKey: "postSuggestionState")
++        if !self.shelvedDrafts.isEmpty {
++            try container.encode(self.shelvedDrafts, forKey: "shelvedDrafts")
++        }
+     }
+     
+     public static func ==(lhs: ChatInterfaceState, rhs: ChatInterfaceState) -> Bool {
+@@ -828,17 +857,20 @@ public final class ChatInterfaceState: Codable, Equatable {
+         if lhs.postSuggestionState != rhs.postSuggestionState {
+             return false
+         }
++        if lhs.shelvedDrafts != rhs.shelvedDrafts {
++            return false
++        }
+         return lhs.composeInputState == rhs.composeInputState && lhs.replyMessageSubject == rhs.replyMessageSubject && lhs.selectionState == rhs.selectionState && lhs.editMessage == rhs.editMessage
+     }
+     
+     public func withUpdatedComposeInputState(_ inputState: ChatTextInputState) -> ChatInterfaceState {
+         let updatedComposeInputState = inputState
+         
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: updatedComposeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: updatedComposeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withUpdatedComposeDisableUrlPreviews(_ disableUrlPreviews: [String]) -> ChatInterfaceState {
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: disableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: disableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withUpdatedEffectiveInputState(_ inputState: ChatTextInputState) -> ChatInterfaceState {
+@@ -850,19 +882,19 @@ public final class ChatInterfaceState: Codable, Equatable {
+             updatedComposeInputState = inputState
+         }
+         
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: updatedComposeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: updatedEditMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: updatedComposeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: updatedEditMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withUpdatedReplyMessageSubject(_ replyMessageSubject: ReplyMessageSubject?) -> ChatInterfaceState {
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withUpdatedForwardMessageIds(_ forwardMessageIds: [EngineMessage.Id]?) -> ChatInterfaceState {
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withUpdatedForwardOptionsState(_ forwardOptionsState: ChatInterfaceForwardOptionsState?) -> ChatInterfaceState {
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withUpdatedSelectedMessages(_ messageIds: [EngineMessage.Id]) -> ChatInterfaceState {
+@@ -873,7 +905,7 @@ public final class ChatInterfaceState: Codable, Equatable {
+         for messageId in messageIds {
+             selectedIds.insert(messageId)
+         }
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: ChatInterfaceSelectionState(selectedIds: selectedIds), messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: ChatInterfaceSelectionState(selectedIds: selectedIds), messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withToggledSelectedMessages(_ messageIds: [EngineMessage.Id], value: Bool) -> ChatInterfaceState {
+@@ -888,51 +920,112 @@ public final class ChatInterfaceState: Codable, Equatable {
+                 selectedIds.remove(messageId)
+             }
+         }
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: ChatInterfaceSelectionState(selectedIds: selectedIds), messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: ChatInterfaceSelectionState(selectedIds: selectedIds), messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withoutSelectionState() -> ChatInterfaceState {
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: nil, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: nil, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withUpdatedTimestamp(_ timestamp: Int32) -> ChatInterfaceState {
+-        return ChatInterfaceState(timestamp: timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withUpdatedEditMessage(_ editMessage: ChatEditMessageState?) -> ChatInterfaceState {
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withUpdatedMessageActionsState(_ f: (ChatInterfaceMessageActionsState) -> ChatInterfaceMessageActionsState) -> ChatInterfaceState {
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: f(self.messageActionsState), historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: f(self.messageActionsState), historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withUpdatedHistoryScrollState(_ historyScrollState: ChatInterfaceHistoryScrollState?) -> ChatInterfaceState {
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withUpdatedMediaRecordingMode(_ mediaRecordingMode: ChatTextInputMediaRecordingButtonMode) -> ChatInterfaceState {
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withUpdatedMediaDraftState(_ mediaDraftState: ChatInterfaceMediaDraftState?) -> ChatInterfaceState {
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withUpdatedSilentPosting(_ silentPosting: Bool) -> ChatInterfaceState {
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withUpdatedInputLanguage(_ inputLanguage: String?) -> ChatInterfaceState {
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withUpdatedSendMessageEffect(_ sendMessageEffect: Int64?) -> ChatInterfaceState {
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: sendMessageEffect, postSuggestionState: self.postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: self.shelvedDrafts)
+     }
+     
+     public func withUpdatedPostSuggestionState(_ postSuggestionState: PostSuggestionState?) -> ChatInterfaceState {
+-        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: postSuggestionState)
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: postSuggestionState, shelvedDrafts: self.shelvedDrafts)
++    }
++    
++    public func withUpdatedShelvedDrafts(_ shelvedDrafts: [ShelvedDraft]) -> ChatInterfaceState {
++        return ChatInterfaceState(timestamp: self.timestamp, composeInputState: self.composeInputState, composeDisableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, forwardMessageIds: self.forwardMessageIds, forwardOptionsState: self.forwardOptionsState, editMessage: self.editMessage, selectionState: self.selectionState, messageActionsState: self.messageActionsState, historyScrollState: self.historyScrollState, mediaRecordingMode: self.mediaRecordingMode, mediaDraftState: self.mediaDraftState, silentPosting: self.silentPosting, inputLanguage: self.inputLanguage, sendMessageEffect: self.sendMessageEffect, postSuggestionState: self.postSuggestionState, shelvedDrafts: shelvedDrafts)
++    }
++    
++    /// The composer's text with its reply, as a draft to keep aside; nil when nothing is written.
++    private func composedDraft(id: Int64) -> ShelvedDraft? {
++        if self.composeInputState.content.isEmptyWhitespaceTrimmed {
++            return nil
++        }
++        return ShelvedDraft(id: id, inputState: self.composeInputState, disableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, sendMessageEffect: self.sendMessageEffect)
++    }
++    
++    /// Puts the composer's text and its reply aside, leaving the composer empty. Unchanged when nothing is written or the
++    /// shelf is full.
++    public func withComposedTextShelved(id: Int64, at index: Int = 0) -> ChatInterfaceState {
++        guard self.shelvedDrafts.count < ChatInterfaceState.maxShelvedDrafts, let draft = self.composedDraft(id: id) else {
++            return self
++        }
++        var drafts = self.shelvedDrafts
++        drafts.insert(draft, at: min(index, drafts.count))
++        return self.withUpdatedShelvedDrafts(drafts)
++            .withUpdatedReplyMessageSubject(nil)
++            .withUpdatedSendMessageEffect(nil)
++            .withUpdatedComposeDisableUrlPreviews([])
++            .withUpdatedComposeInputState(ChatTextInputState(inputText: NSAttributedString(string: "")))
++    }
++    
++    /// Puts a deleted draft back where it was, unless the shelf has filled up since.
++    public func withDeletedDraftReturned(_ draft: ShelvedDraft, at index: Int) -> ChatInterfaceState {
++        guard self.shelvedDrafts.count < ChatInterfaceState.maxShelvedDrafts, !self.shelvedDrafts.contains(where: { $0.id == draft.id }) else {
++            return self
++        }
++        var drafts = self.shelvedDrafts
++        drafts.insert(draft, at: min(index, drafts.count))
++        return self.withUpdatedShelvedDrafts(drafts)
++    }
++    
++    /// Takes a draft back into the composer, with its reply. Text already written there takes the draft's place on the
++    /// shelf (under `replacementId`), so neither is lost. A reply chosen with no text yet stays for a draft without a
++    /// reply of its own. `keepReply` is false when the message the draft replies to is gone: the text returns alone.
++    public func withShelvedDraftRestored(id: Int64, replacementId: Int64, keepReply: Bool = true) -> ChatInterfaceState {
++        guard let index = self.shelvedDrafts.firstIndex(where: { $0.id == id }) else {
++            return self
++        }
++        let draft = self.shelvedDrafts[index]
++        var drafts = self.shelvedDrafts
++        drafts.remove(at: index)
++        var replyMessageSubject = keepReply ? draft.replyMessageSubject : nil
++        if let replacement = self.composedDraft(id: replacementId) {
++            drafts.insert(replacement, at: index)
++        } else if replyMessageSubject == nil {
++            replyMessageSubject = self.replyMessageSubject
++        }
++        let length = draft.inputState.content.length
++        return self.withUpdatedShelvedDrafts(drafts)
++            .withUpdatedReplyMessageSubject(replyMessageSubject)
++            .withUpdatedSendMessageEffect(draft.sendMessageEffect)
++            .withUpdatedComposeDisableUrlPreviews(draft.disableUrlPreviews)
++            .withUpdatedComposeInputState(ChatTextInputState(content: draft.inputState.content, selectionRange: length ..< length))
+     }
+ 
+     public static func parse(_ state: OpaqueChatInterfaceState) -> ChatInterfaceState {
+diff --git a/submodules/ChatInterfaceState/Tests/ChatInterfaceStatePersistenceTests.swift b/submodules/ChatInterfaceState/Tests/ChatInterfaceStatePersistenceTests.swift
+index cbb39a4f..4a3a2524 100644
+--- a/submodules/ChatInterfaceState/Tests/ChatInterfaceStatePersistenceTests.swift
++++ b/submodules/ChatInterfaceState/Tests/ChatInterfaceStatePersistenceTests.swift
+@@ -1,4 +1,5 @@
+ import XCTest
++import AccountContext
+ import TelegramCore
+ @testable import ChatInterfaceState
+ 
+@@ -56,4 +57,126 @@ final class ChatInterfaceStatePersistenceTests: XCTestCase {
+ 
+         XCTAssertEqual(restored.composeDisableUrlPreviews, ["https://okinawaguide.org/"])
+     }
++
++    // MARK: Finish Later
++
++    private let chatId = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: EnginePeer.Id.Id._internalFromInt64Value(10))
++
++    private func text(_ string: String) -> ChatTextInputState {
++        return ChatTextInputState(inputText: NSAttributedString(string: string))
++    }
++
++    private func reply(_ id: Int32, quote: String? = nil) -> ChatInterfaceState.ReplyMessageSubject {
++        return ChatInterfaceState.ReplyMessageSubject(
++            messageId: EngineMessage.Id(peerId: self.chatId, namespace: Namespaces.Message.Cloud, id: id),
++            quote: quote.map { EngineMessageReplyQuote(text: $0, offset: 0, entities: [], media: nil) },
++            innerSubject: nil
++        )
++    }
++
++    /// A chat with drafts "1" ... "count" put aside, the last one first.
++    private func shelf(_ count: Int64) -> ChatInterfaceState {
++        var state = ChatInterfaceState()
++        for id in 1 ... count {
++            state = state.withUpdatedComposeInputState(self.text("\(id)")).withComposedTextShelved(id: id)
++        }
++        return state
++    }
++
++    private func texts(_ state: ChatInterfaceState) -> [String] {
++        return state.shelvedDrafts.map { $0.inputState.inputText.string }
++    }
++
++    func testShelvedDraftsSurviveReopeningTheChat() throws {
++        let state = ChatInterfaceState()
++            .withUpdatedComposeInputState(self.text("Plain"))
++            .withComposedTextShelved(id: 1)
++            .withUpdatedComposeInputState(self.text("With a quote"))
++            .withUpdatedReplyMessageSubject(self.reply(7, quote: "detailed feedback"))
++            .withUpdatedComposeDisableUrlPreviews(["https://telegram.org/"])
++            .withUpdatedSendMessageEffect(5)
++            .withComposedTextShelved(id: 2)
++
++        let restored = self.reopened(try EngineEncoder.encode(state))
++
++        XCTAssertEqual(restored.shelvedDrafts, state.shelvedDrafts)
++        XCTAssertEqual(self.texts(restored), ["With a quote", "Plain"])
++        XCTAssertEqual(restored.shelvedDrafts.first?.replyMessageSubject, self.reply(7, quote: "detailed feedback"))
++        XCTAssertEqual(restored.shelvedDrafts.first?.disableUrlPreviews, ["https://telegram.org/"])
++        XCTAssertEqual(restored.shelvedDrafts.first?.sendMessageEffect, 5)
++        XCTAssertNil(restored.shelvedDrafts.last?.replyMessageSubject)
++    }
++
++    func testShelvingEmptiesTheComposer() {
++        let state = ChatInterfaceState()
++            .withUpdatedComposeInputState(self.text("Later"))
++            .withUpdatedReplyMessageSubject(self.reply(7))
++            .withComposedTextShelved(id: 1)
++
++        XCTAssertTrue(state.composeInputState.isEmpty)
++        XCTAssertNil(state.replyMessageSubject)
++        XCTAssertEqual(self.texts(state), ["Later"])
++    }
++
++    func testRestoringSwapsWithTheTextInTheComposer() {
++        let state = self.shelf(3)
++            .withUpdatedComposeInputState(self.text("New"))
++            .withUpdatedReplyMessageSubject(self.reply(9))
++            .withShelvedDraftRestored(id: 2, replacementId: 20)
++
++        XCTAssertEqual(state.composeInputState.inputText.string, "2")
++        XCTAssertNil(state.replyMessageSubject)
++        XCTAssertEqual(self.texts(state), ["3", "New", "1"])
++        XCTAssertEqual(state.shelvedDrafts[1].id, 20)
++        XCTAssertEqual(state.shelvedDrafts[1].replyMessageSubject, self.reply(9))
++    }
++
++    func testAReplyChosenWithoutTextStaysForADraftWithoutOne() {
++        let chosen = self.shelf(1).withUpdatedReplyMessageSubject(self.reply(9, quote: "this part"))
++        XCTAssertEqual(chosen.withShelvedDraftRestored(id: 1, replacementId: 20).replyMessageSubject, self.reply(9, quote: "this part"))
++
++        let draftWithReply = ChatInterfaceState()
++            .withUpdatedComposeInputState(self.text("Later"))
++            .withUpdatedReplyMessageSubject(self.reply(7))
++            .withComposedTextShelved(id: 1)
++            .withUpdatedReplyMessageSubject(self.reply(9))
++        XCTAssertEqual(draftWithReply.withShelvedDraftRestored(id: 1, replacementId: 20).replyMessageSubject, self.reply(7))
++    }
++
++    func testADraftReturnsWithoutItsReplyWhenTheMessageIsGone() {
++        let state = ChatInterfaceState()
++            .withUpdatedComposeInputState(self.text("Later"))
++            .withUpdatedReplyMessageSubject(self.reply(7, quote: "detailed feedback"))
++            .withComposedTextShelved(id: 1)
++            .withShelvedDraftRestored(id: 1, replacementId: 20, keepReply: false)
++
++        XCTAssertEqual(state.composeInputState.inputText.string, "Later")
++        XCTAssertNil(state.replyMessageSubject)
++        XCTAssertTrue(state.shelvedDrafts.isEmpty)
++    }
++
++    func testTheShelfKeepsAtMostFiveDrafts() {
++        let full = self.shelf(5)
++        XCTAssertEqual(ChatInterfaceState.maxShelvedDrafts, 5)
++        XCTAssertEqual(self.texts(full), ["5", "4", "3", "2", "1"])
++
++        // A sixth one stays in the composer.
++        let sixth = full.withUpdatedComposeInputState(self.text("6"))
++        XCTAssertEqual(sixth.withComposedTextShelved(id: 6), sixth)
++
++        // A swap is possible: it takes no more room.
++        XCTAssertEqual(self.texts(sixth.withShelvedDraftRestored(id: 3, replacementId: 6)), ["5", "4", "6", "2", "1"])
++    }
++
++    func testAnUndoneDeletionReturnsTheDraftToItsPlaceOnlyWhileThereIsRoom() {
++        let full = self.shelf(5)
++        let deleted = full.shelvedDrafts[1]
++        let four = full.withUpdatedShelvedDrafts(full.shelvedDrafts.filter { $0.id != deleted.id })
++
++        XCTAssertEqual(four.withDeletedDraftReturned(deleted, at: 1), full)
++        XCTAssertEqual(full.withDeletedDraftReturned(deleted, at: 1), full)
++
++        let filledUp = four.withUpdatedComposeInputState(self.text("6")).withComposedTextShelved(id: 6)
++        XCTAssertEqual(filledUp.withDeletedDraftReturned(deleted, at: 1), filledUp)
++    }
+ }
+diff --git a/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageActionSheetController.swift b/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageActionSheetController.swift
+index 760f94b1..61457216 100644
+--- a/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageActionSheetController.swift
++++ b/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageActionSheetController.swift
+@@ -40,6 +40,9 @@ public enum SendMessageActionSheetControllerParams {
+         public let sendPaidMessageStars: StarsAmount?
+         public let isMonoforum: Bool
+         public let aiRewrite: AIRewrite?
++        /// Puts the message aside as a draft above the input field, and tells whether it did: otherwise the text returns to
++        /// the field. Nil where the menu does not offer it.
++        public let finishLater: (() -> Bool)?
+         
+         public init(
+             isScheduledMessages: Bool,
+@@ -54,7 +57,8 @@ public enum SendMessageActionSheetControllerParams {
+             hasTimers: Bool,
+             sendPaidMessageStars: StarsAmount?,
+             isMonoforum: Bool,
+-            aiRewrite: AIRewrite? = nil
++            aiRewrite: AIRewrite? = nil,
++            finishLater: (() -> Bool)? = nil
+         ) {
+             self.isScheduledMessages = isScheduledMessages
+             self.mediaPreview = mediaPreview
+@@ -69,6 +73,7 @@ public enum SendMessageActionSheetControllerParams {
+             self.sendPaidMessageStars = sendPaidMessageStars
+             self.isMonoforum = isMonoforum
+             self.aiRewrite = aiRewrite
++            self.finishLater = finishLater
+         }
+     }
+     
+diff --git a/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageContextScreen.swift b/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageContextScreen.swift
+index 3f74df21..9b9595f6 100644
+--- a/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageContextScreen.swift
++++ b/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageContextScreen.swift
+@@ -650,6 +650,23 @@ final class ChatSendMessageContextScreenComponent: Component {
+                         }
+                     )))
+                 }
++                if let finishLater = sendMessage.finishLater {
++                    items.append(.action(ContextMenuActionItem(
++                        id: AnyHashable("finishLater"),
++                        text: environment.strings.Conversation_SendMessage_FinishLater,
++                        icon: { theme in
++                            return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Edit"), color: theme.contextMenu.primaryColor)
++                        }, action: { [weak self] _, _ in
++                            guard let self else {
++                                return
++                            }
++                            if finishLater() {
++                                self.animateOutToEmpty = true
++                            }
++                            self.environment?.controller()?.dismiss()
++                        }
++                    )))
++                }
+                 if canMakePaidContent {
+                     let title: String
+                     let titleLayout: ContextMenuActionItemTextLayout
+diff --git a/submodules/TelegramCore/Sources/Account/Account.swift b/submodules/TelegramCore/Sources/Account/Account.swift
+index c3f81b5f..9e91e534 100644
+--- a/submodules/TelegramCore/Sources/Account/Account.swift
++++ b/submodules/TelegramCore/Sources/Account/Account.swift
+@@ -1315,6 +1315,10 @@ public class Account {
+     
+     private let networkStateValue = Promise<AccountNetworkState>(.waitingForNetwork)
+     public var networkState: Signal<AccountNetworkState, NoError> {
++        if OfflineDemo.isEnabled {
++            // The offline demo has no server to connect to; its title does not say "Connecting…" forever.
++            return .single(.online(proxy: nil))
++        }
+         return self.networkStateValue.get()
+     }
+     
+diff --git a/submodules/TelegramCore/Sources/Network/Network.swift b/submodules/TelegramCore/Sources/Network/Network.swift
+index 1072269c..6a2f0d14 100644
+--- a/submodules/TelegramCore/Sources/Network/Network.swift
++++ b/submodules/TelegramCore/Sources/Network/Network.swift
+@@ -657,8 +657,15 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
+                 ]
+             }
+             
+-            for (id, ips) in seedAddressList {
+-                context.setSeedAddressSetForDatacenterWithId(id, seedAddressSet: MTDatacenterAddressSet(addressList: ips.map { MTDatacenterAddress(ip: $0, port: 443, preferForMedia: false, restrictToTcp: false, cdn: false, preferForProxy: false, secret: nil) }))
++            if OfflineDemo.isEnabled {
++                // The offline demo never reaches a server: every datacenter is a closed port on this device.
++                for (id, _) in seedAddressList {
++                    context.setSeedAddressSetForDatacenterWithId(id, seedAddressSet: MTDatacenterAddressSet(addressList: [MTDatacenterAddress(ip: OfflineDemo.unreachableAddress, port: UInt16(OfflineDemo.unreachablePort), preferForMedia: false, restrictToTcp: true, cdn: false, preferForProxy: false, secret: nil)]))
++                }
++            } else {
++                for (id, ips) in seedAddressList {
++                    context.setSeedAddressSetForDatacenterWithId(id, seedAddressSet: MTDatacenterAddressSet(addressList: ips.map { MTDatacenterAddress(ip: $0, port: 443, preferForMedia: false, restrictToTcp: false, cdn: false, preferForProxy: false, secret: nil) }))
++                }
+             }
+             
+             context.keychain = keychain
+@@ -688,7 +695,7 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
+             }
+             #endif
+             
+-            if !supplementary {
++            if !supplementary && !OfflineDemo.isEnabled {
+                 context.setDiscoverBackupAddressListSignal(MTBackupAddressSignals.fetchBackupIps(testingEnvironment, currentContext: context, additionalSource: wrappedAdditionalSource, phoneNumber: phoneNumber, mainDatacenterId: datacenterId))
+                 let externalRequestVerificationStream = arguments.externalRequestVerificationStream
+                 context.setExternalRequestVerification({ nonce in
+@@ -732,6 +739,10 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
+             #endif*/
+             
+             var rustDisabledReason = networkEngineRustDisabledReason(appConfiguration: appConfiguration, engineState: networkEngine.state, appVersion: arguments.appVersion, timestamp: Int32(Date().timeIntervalSince1970))
++            if OfflineDemo.isEnabled {
++                // One engine, whose addresses are the ones set above.
++                rustDisabledReason = "offline demo"
++            }
+             #if os(macOS)
+             if rustDisabledReason == nil {
+                 rustDisabledReason = networkLivenessDisabledReason()
+diff --git a/submodules/TelegramCore/Sources/OfflineDemo/OfflineDemo.swift b/submodules/TelegramCore/Sources/OfflineDemo/OfflineDemo.swift
+new file mode 100644
+index 00000000..1d863bf6
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/OfflineDemo/OfflineDemo.swift
+@@ -0,0 +1,250 @@
++import Foundation
++import Postbox
++import SwiftSignalKit
++
++/// An offline demo account, for recording a feature without a Telegram account: the app is launched with
++/// `launchArgument` (simulator and debug use only). Its data lives in a separate folder that is wiped at every
++/// launch (unless `keepsData`), the account is seeded locally with fictional people, groups and folders, and the network is pointed at
++/// a closed local port, so nothing is ever sent to or received from Telegram's servers, and no server can sign the
++/// account out. Incoming messages are scripted: `deliverIncoming` stores a message and hands it to the app as the state
++/// manager hands over a received one.
++public enum OfflineDemo {
++    public static let launchArgument = "--draft-shelf-demo"
++    /// Keeps the data of the previous launch, to check what survives a restart.
++    public static let keepsData: Bool = CommandLine.arguments.contains("--offline-demo-keep-data")
++    public static let isEnabled: Bool = CommandLine.arguments.contains(OfflineDemo.launchArgument)
++
++    /// Where the demo's network connects: a closed port on this device.
++    static let unreachableAddress = "127.0.0.1"
++    static let unreachablePort: Int32 = 9
++
++    private static let notificationMessagesPipe = ValuePipe<[([Message], PeerGroupId, Bool, MessageHistoryThreadData?)]>()
++
++    /// Scripted messages, in the shape of `AccountStateManager.notificationMessages`.
++    public static var notificationMessages: Signal<[([Message], PeerGroupId, Bool, MessageHistoryThreadData?)], NoError> {
++        return self.notificationMessagesPipe.signal()
++    }
++
++    public struct Person {
++        public let id: Int64
++        public let firstName: String
++        public let lastName: String?
++        public let isOnline: Bool
++
++        public init(id: Int64, firstName: String, lastName: String?, isOnline: Bool = false) {
++            self.id = id
++            self.firstName = firstName
++            self.lastName = lastName
++            self.isOnline = isOnline
++        }
++
++        public var peerId: EnginePeer.Id {
++            return EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: EnginePeer.Id.Id._internalFromInt64Value(self.id))
++        }
++    }
++
++    public struct Group {
++        public let id: Int64
++        public let title: String
++        public let memberCount: Int
++
++        public init(id: Int64, title: String, memberCount: Int) {
++            self.id = id
++            self.title = title
++            self.memberCount = memberCount
++        }
++
++        public var peerId: EnginePeer.Id {
++            return EnginePeer.Id(namespace: Namespaces.Peer.CloudGroup, id: EnginePeer.Id.Id._internalFromInt64Value(self.id))
++        }
++    }
++
++    public struct SeedMessage {
++        public let authorId: EnginePeer.Id
++        public let text: String
++        /// Seconds before the demo's start time.
++        public let secondsAgo: Int32
++        public let isIncoming: Bool
++
++        public init(authorId: EnginePeer.Id, text: String, secondsAgo: Int32, isIncoming: Bool = true) {
++            self.authorId = authorId
++            self.text = text
++            self.secondsAgo = secondsAgo
++            self.isIncoming = isIncoming
++        }
++    }
++
++    public struct SeedChat {
++        public let peerId: EnginePeer.Id
++        public let messages: [SeedMessage]
++        /// How many of the newest incoming messages are unread.
++        public let unreadCount: Int32
++
++        public init(peerId: EnginePeer.Id, messages: [SeedMessage], unreadCount: Int32) {
++            self.peerId = peerId
++            self.messages = messages
++            self.unreadCount = unreadCount
++        }
++    }
++
++    public struct SeedFolder {
++        public let id: Int32
++        public let title: String
++        public let peerIds: [EnginePeer.Id]
++
++        public init(id: Int32, title: String, peerIds: [EnginePeer.Id]) {
++            self.id = id
++            self.title = title
++            self.peerIds = peerIds
++        }
++    }
++
++    public struct Seed {
++        public let me: Person
++        public let people: [Person]
++        public let contacts: [EnginePeer.Id]
++        public let groups: [Group]
++        public let chats: [SeedChat]
++        public let folders: [SeedFolder]
++        public let startDate: Date
++
++        public init(me: Person, people: [Person], contacts: [EnginePeer.Id], groups: [Group], chats: [SeedChat], folders: [SeedFolder], startDate: Date) {
++            self.me = me
++            self.people = people
++            self.contacts = contacts
++            self.groups = groups
++            self.chats = chats
++            self.folders = folders
++            self.startDate = startDate
++        }
++    }
++
++    // With an access hash, a message sent to them waits for the server (`confirmOutgoing`) rather than failing at once.
++    private static func user(_ person: Person) -> TelegramUser {
++        return TelegramUser(id: person.peerId, accessHash: .personal(1), firstName: person.firstName, lastName: person.lastName, username: nil, phone: nil, photo: [], botInfo: nil, restrictionInfo: nil, flags: [], emojiStatus: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, subscriberCount: nil, verificationIconFileId: nil)
++    }
++
++    private static func group(_ group: Group, creationDate: Int32) -> TelegramGroup {
++        return TelegramGroup(id: group.peerId, title: group.title, photo: [], participantCount: group.memberCount, role: .member, membership: .Member, flags: [], defaultBannedRights: nil, migrationReference: nil, creationDate: creationDate, version: 0)
++    }
++
++    /// Makes the unauthorized account an authorized demo account holding `seed`, then switches the app to it.
++    public static func seedAccount(accountManager: AccountManager<TelegramAccountManagerTypes>, account: UnauthorizedAccount, seed: Seed) -> Signal<Never, NoError> {
++        let startTimestamp = Int32(seed.startDate.timeIntervalSince1970)
++        return account.postbox.transaction { transaction -> Void in
++            if let hole = account.postbox.seedConfiguration.initializeChatListWithHole.topLevel {
++                transaction.replaceChatListHole(groupId: .root, index: hole.index, hole: nil)
++            }
++            if let hole = account.postbox.seedConfiguration.initializeChatListWithHole.groups {
++                transaction.replaceChatListHole(groupId: Namespaces.PeerGroup.archive, index: hole.index, hole: nil)
++            }
++
++            var peers: [Peer] = [self.user(seed.me)]
++            peers.append(contentsOf: seed.people.map { self.user($0) })
++            peers.append(contentsOf: seed.groups.map { self.group($0, creationDate: startTimestamp - 86400 * 200) })
++            transaction.updatePeersInternal(peers, update: { _, updated in updated })
++            transaction.replaceContactPeerIds(Set(seed.contacts))
++            var presences: [PeerId: PeerPresence] = [:]
++            for person in seed.people {
++                presences[person.peerId] = TelegramUserPresence(status: person.isOnline ? .present(until: Int32.max - 1) : .recently(isHidden: false), lastActivity: 0)
++            }
++            transaction.updatePeerPresencesInternal(presences: presences, merge: { _, updated in updated })
++
++            // What a chat waits for before it shows its messages: a user's full info, as if the server had sent it.
++            transaction.updatePeerCachedData(peerIds: Set(seed.people.map { $0.peerId }), update: { _, current in
++                return ((current as? CachedUserData) ?? CachedUserData()).withUpdatedBusinessIntro(nil).withUpdatedPeerStatusSettings(PeerStatusSettings())
++            })
++
++            for chat in seed.chats {
++                transaction.updatePeerChatListInclusion(chat.peerId, inclusion: .ifHasMessagesOrOneOf(groupId: .root, pinningIndex: nil, minTimestamp: nil))
++                var storeMessages: [StoreMessage] = []
++                for (index, message) in chat.messages.enumerated() {
++                    storeMessages.append(StoreMessage(id: MessageId(peerId: chat.peerId, namespace: Namespaces.Message.Cloud, id: Int32(index + 1)), customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil, timestamp: startTimestamp - message.secondsAgo, flags: message.isIncoming ? [.Incoming] : [], tags: [], globalTags: [], localTags: [], forwardInfo: nil, authorId: message.isIncoming ? message.authorId : seed.me.peerId, text: message.text, attributes: [], media: []))
++                }
++                let _ = transaction.addMessages(storeMessages, location: .InOrder)
++                // The whole history is here: no hole left for a server to fill, or an open chat would wait for it.
++                transaction.removeHole(peerId: chat.peerId, threadId: nil, namespace: Namespaces.Message.Cloud, space: .everywhere, range: 1 ... (Int32.max - 1))
++                let maxId = Int32(chat.messages.count)
++                transaction.resetIncomingReadStates([chat.peerId: [Namespaces.Message.Cloud: .idBased(maxIncomingReadId: max(0, maxId - chat.unreadCount), maxOutgoingReadId: maxId, maxKnownId: maxId, count: chat.unreadCount, markedUnread: false)]])
++            }
++
++            let filters: [ChatListFilter] = seed.folders.map { folder in
++                return .filter(id: folder.id, title: ChatFolderTitle(text: folder.title, entities: [], enableAnimations: false), emoticon: nil, data: ChatListFilterData(isShared: false, hasSharedLinks: false, categories: [], excludeMuted: false, excludeRead: false, excludeArchived: false, includePeers: ChatListFilterIncludePeers(peers: folder.peerIds, pinnedPeers: []), excludePeers: [], color: nil))
++            }
++            // Stored as already in step with the server, so nothing waits to be uploaded.
++            transaction.updatePreferencesEntry(key: PreferencesKeys.chatListFilters, { entry in
++                var state = entry?.get(ChatListFiltersState.self) ?? ChatListFiltersState.default
++                state.filters = filters
++                state.remoteFilters = filters
++                state.normalize()
++                return PreferencesEntry(state)
++            })
++
++            transaction.setState(AuthorizedAccountState(isTestingEnvironment: account.testingEnvironment, masterDatacenterId: account.masterDatacenterId, peerId: seed.me.peerId, state: nil, invalidatedChannels: []))
++        }
++        |> mapToSignal { _ -> Signal<Void, NoError> in
++            return accountManager.transaction { transaction -> Void in
++                switchToAuthorizedAccount(transaction: transaction, account: account, isSupportUser: false)
++            }
++        }
++        |> ignoreValues
++    }
++
++    /// Stores a message from `authorId` in `chatId` as received now, and hands it to the app as a received message, with
++    /// the chat's own notification decision (`messagesForNotification`).
++    public static func deliverIncoming(account: Account, chatId: EnginePeer.Id, authorId: EnginePeer.Id, text: String, date: Date) -> Signal<Never, NoError> {
++        let pipe = self.notificationMessagesPipe
++        return account.postbox.transaction { transaction -> ([Message], PeerGroupId, Bool, MessageHistoryThreadData?)? in
++            let nextId = (transaction.getTopPeerMessageId(peerId: chatId, namespace: Namespaces.Message.Cloud)?.id ?? 0) + 1
++            let id = MessageId(peerId: chatId, namespace: Namespaces.Message.Cloud, id: nextId)
++            let _ = transaction.addMessages([StoreMessage(id: id, customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil, timestamp: Int32(date.timeIntervalSince1970), flags: [.Incoming], tags: [], globalTags: [], localTags: [], forwardInfo: nil, authorId: authorId, text: text, attributes: [], media: [])], location: .UpperHistoryBlock)
++            let result = messagesForNotification(transaction: transaction, id: id, alwaysReturnMessage: false)
++            if result.messages.isEmpty {
++                return nil
++            }
++            return (result.messages, .root, result.notify, result.threadData)
++        }
++        |> deliverOnMainQueue
++        |> mapToSignal { item -> Signal<Never, NoError> in
++            if let item {
++                pipe.putNext([item])
++            }
++            return .complete()
++        }
++    }
++
++    /// Stands in for the server's answer to the messages sent in `chatId`: gives each one waiting to be sent its cloud id,
++    /// as a sent message has (one check mark).
++    public static func confirmOutgoing(account: Account, chatId: EnginePeer.Id) -> Signal<Never, NoError> {
++        return account.postbox.transaction { transaction -> Void in
++            var pending: [Message] = []
++            transaction.withAllMessages(peerId: chatId, namespace: Namespaces.Message.Local, { message in
++                if message.flags.contains(.Unsent) {
++                    pending.append(message)
++                }
++                return true
++            })
++            for message in pending.sorted(by: { $0.index < $1.index }) {
++                let nextId = (transaction.getTopPeerMessageId(peerId: chatId, namespace: Namespaces.Message.Cloud)?.id ?? 0) + 1
++                transaction.updateMessage(message.id, update: { currentMessage in
++                    var flags = StoreMessageFlags(currentMessage.flags)
++                    flags.remove(.Unsent)
++                    flags.remove(.Sending)
++                    flags.remove(.Failed)
++                    return .update(StoreMessage(id: MessageId(peerId: chatId, namespace: Namespaces.Message.Cloud, id: nextId), customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: flags, tags: currentMessage.tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: nil, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: currentMessage.attributes, media: currentMessage.media))
++                })
++            }
++        }
++        |> ignoreValues
++    }
++
++    /// Marks everything sent in `chatId` as read by the other side (two check marks).
++    public static func markOutgoingRead(account: Account, chatId: EnginePeer.Id) -> Signal<Never, NoError> {
++        return account.postbox.transaction { transaction -> Void in
++            if let topId = transaction.getTopPeerMessageId(peerId: chatId, namespace: Namespaces.Message.Cloud) {
++                transaction.applyOutgoingReadMaxId(topId)
++            }
++        }
++        |> ignoreValues
++    }
++}
+diff --git a/submodules/TelegramUI/BUILD b/submodules/TelegramUI/BUILD
+index ed6f4402..03478ada 100644
+--- a/submodules/TelegramUI/BUILD
++++ b/submodules/TelegramUI/BUILD
+@@ -594,6 +594,7 @@ swift_library(
+         "//submodules/TelegramUI/Components/TranslateHeaderPanelComponent",
+         "//submodules/TelegramUI/Components/AdPanelHeaderPanelComponent",
+         "//submodules/TelegramUI/Components/MessageFeeHeaderPanelComponent",
++        "//submodules/TelegramUI/Components/Chat/ShelvedDraftsPanelComponent",
+         "//submodules/TelegramUI/Components/MessageWidget/MessageWidget",
+         "//submodules/TelegramUI/Components/Chat/ChatMessageWidgetBubbleContentNode",
+         "//submodules/TelegramUI/Components/LegacyChatHeaderPanelComponent",
+diff --git a/submodules/TelegramUI/Components/Chat/ShelvedDraftsPanelComponent/BUILD b/submodules/TelegramUI/Components/Chat/ShelvedDraftsPanelComponent/BUILD
+new file mode 100644
+index 00000000..4fd3c82d
+--- /dev/null
++++ b/submodules/TelegramUI/Components/Chat/ShelvedDraftsPanelComponent/BUILD
+@@ -0,0 +1,28 @@
++load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
++
++swift_library(
++    name = "ShelvedDraftsPanelComponent",
++    module_name = "ShelvedDraftsPanelComponent",
++    srcs = glob([
++        "Sources/**/*.swift",
++    ]),
++    copts = [
++        "-warnings-as-errors",
++    ],
++    deps = [
++        "//submodules/AccountContext",
++        "//submodules/ChatInterfaceState",
++        "//submodules/ComponentFlow",
++        "//submodules/Components/MultilineTextComponent",
++        "//submodules/Components/MultilineTextWithEntitiesComponent",
++        "//submodules/Display",
++        "//submodules/SSignalKit/SwiftSignalKit",
++        "//submodules/TelegramCore",
++        "//submodules/TelegramPresentationData",
++        "//submodules/TelegramStringFormatting",
++        "//submodules/TextFormat",
++    ],
++    visibility = [
++        "//visibility:public",
++    ],
++)
+diff --git a/submodules/TelegramUI/Components/Chat/ShelvedDraftsPanelComponent/Sources/ShelvedDraftsPanelComponent.swift b/submodules/TelegramUI/Components/Chat/ShelvedDraftsPanelComponent/Sources/ShelvedDraftsPanelComponent.swift
+new file mode 100644
+index 00000000..7f1e00ec
+--- /dev/null
++++ b/submodules/TelegramUI/Components/Chat/ShelvedDraftsPanelComponent/Sources/ShelvedDraftsPanelComponent.swift
+@@ -0,0 +1,415 @@
++import Foundation
++import UIKit
++import Display
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import TelegramStringFormatting
++import AccountContext
++import ChatInterfaceState
++import ComponentFlow
++import MultilineTextComponent
++import MultilineTextWithEntitiesComponent
++import TextFormat
++
++/// The messages put aside with Finish Later, one row each, in the panel above the chat's input field. A tap takes the
++/// draft back into the field.
++public final class ShelvedDraftsPanelComponent: Component {
++    public let context: AccountContext
++    public let theme: PresentationTheme
++    public let strings: PresentationStrings
++    public let drafts: [ChatInterfaceState.ShelvedDraft]
++    /// The flag is false when the message the draft replies to has been deleted.
++    public let open: (ChatInterfaceState.ShelvedDraft, Bool) -> Void
++    public let delete: (ChatInterfaceState.ShelvedDraft) -> Void
++    
++    public init(
++        context: AccountContext,
++        theme: PresentationTheme,
++        strings: PresentationStrings,
++        drafts: [ChatInterfaceState.ShelvedDraft],
++        open: @escaping (ChatInterfaceState.ShelvedDraft, Bool) -> Void,
++        delete: @escaping (ChatInterfaceState.ShelvedDraft) -> Void
++    ) {
++        self.context = context
++        self.theme = theme
++        self.strings = strings
++        self.drafts = drafts
++        self.open = open
++        self.delete = delete
++    }
++    
++    public static func ==(lhs: ShelvedDraftsPanelComponent, rhs: ShelvedDraftsPanelComponent) -> Bool {
++        if lhs.context !== rhs.context {
++            return false
++        }
++        if lhs.theme !== rhs.theme {
++            return false
++        }
++        if lhs.strings !== rhs.strings {
++            return false
++        }
++        if lhs.drafts != rhs.drafts {
++            return false
++        }
++        return true
++    }
++    
++    private static let rowHeight: CGFloat = 52.0
++    // More rows scroll; the half of one shows that there is more.
++    private static let maxVisibleRows: CGFloat = 2.5
++    
++    /// The draft in one line: its text with its custom emoji, or, for content plain text cannot hold (a photo, a table),
++    /// what the chat list says of such a message.
++    private static func previewText(_ content: ChatInputContent, strings: PresentationStrings) -> NSAttributedString {
++        if !content.isEntityExpressible() {
++            return instantPage(from: content).previewAttributedText(strings: strings)
++        }
++        let source = attributedString(from: content)
++        let result = NSMutableAttributedString(string: source.string)
++        source.enumerateAttribute(ChatTextInputAttributes.customEmoji, in: NSRange(location: 0, length: source.length)) { value, range, _ in
++            if let value {
++                result.addAttribute(ChatTextInputAttributes.customEmoji, value: value, range: range)
++            }
++        }
++        let characters = CharacterSet.whitespacesAndNewlines.inverted
++        let start = (result.string as NSString).rangeOfCharacter(from: characters)
++        let end = (result.string as NSString).rangeOfCharacter(from: characters, options: .backwards)
++        if start.location == NSNotFound {
++            return NSAttributedString()
++        }
++        return foldLineBreaks(result.attributedSubstring(from: NSRange(location: start.location, length: NSMaxRange(end) - start.location)))
++    }
++    
++    private final class RowView: UIView {
++        private let selectButton: HighlightTrackingButton
++        private let deleteButton: HighlightTrackingButton
++        private let iconBackground: UIImageView
++        private let icon: UIImageView
++        private let closeIcon: UIImageView
++        private let title = ComponentView<Empty>()
++        private let text = ComponentView<Empty>()
++        private let separator: SimpleLayer
++        
++        private var theme: PresentationTheme?
++        var openAction: (() -> Void)?
++        var deleteAction: (() -> Void)?
++        
++        override init(frame: CGRect) {
++            self.selectButton = HighlightTrackingButton()
++            self.deleteButton = HighlightTrackingButton()
++            self.iconBackground = UIImageView()
++            self.icon = UIImageView()
++            self.closeIcon = UIImageView()
++            self.separator = SimpleLayer()
++            
++            super.init(frame: frame)
++            
++            self.clipsToBounds = true
++            self.layer.addSublayer(self.separator)
++            self.addSubview(self.iconBackground)
++            self.addSubview(self.icon)
++            self.addSubview(self.closeIcon)
++            self.addSubview(self.selectButton)
++            self.addSubview(self.deleteButton)
++            
++            self.selectButton.addTarget(self, action: #selector(self.selectPressed), for: .touchUpInside)
++            self.deleteButton.addTarget(self, action: #selector(self.deletePressed), for: .touchUpInside)
++            self.selectButton.highligthedChanged = { [weak self] highlighted in
++                guard let self else {
++                    return
++                }
++                let alpha: CGFloat = highlighted ? 0.5 : 1.0
++                let transition: ComponentTransition = highlighted ? .immediate : .easeInOut(duration: 0.2)
++                for view in [self.iconBackground, self.icon, self.title.view, self.text.view] {
++                    if let view {
++                        transition.setAlpha(view: view, alpha: alpha)
++                    }
++                }
++            }
++            self.deleteButton.highligthedChanged = { [weak self] highlighted in
++                guard let self else {
++                    return
++                }
++                let transition: ComponentTransition = highlighted ? .immediate : .easeInOut(duration: 0.2)
++                transition.setAlpha(view: self.closeIcon, alpha: highlighted ? 0.4 : 1.0)
++            }
++        }
++        
++        required init?(coder: NSCoder) {
++            fatalError("init(coder:) has not been implemented")
++        }
++        
++        @objc private func selectPressed() {
++            self.openAction?()
++        }
++        
++        @objc private func deletePressed() {
++            self.deleteAction?()
++        }
++        
++        func update(context: AccountContext, theme: PresentationTheme, strings: PresentationStrings, draft: ChatInterfaceState.ShelvedDraft, replyText: String?, displaySeparator: Bool, width: CGFloat, transition: ComponentTransition) {
++            let size = CGSize(width: width, height: ShelvedDraftsPanelComponent.rowHeight)
++            let accentColor = theme.chat.inputPanel.panelControlAccentColor
++            
++            if self.theme !== theme {
++                self.theme = theme
++                self.iconBackground.image = generateStretchableFilledCircleImage(radius: 9.0, color: accentColor.withMultipliedAlpha(0.12))
++                self.icon.image = generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Edit"), color: accentColor)
++                self.closeIcon.image = generateImage(CGSize(width: 12.0, height: 12.0), rotatedContext: { size, context in
++                    context.clear(CGRect(origin: CGPoint(), size: size))
++                    context.setStrokeColor(theme.chat.inputPanel.inputControlColor.cgColor)
++                    context.setLineWidth(1.66)
++                    context.setLineCap(.round)
++                    context.move(to: CGPoint(x: 1.0, y: 1.0))
++                    context.addLine(to: CGPoint(x: size.width - 1.0, y: size.height - 1.0))
++                    context.move(to: CGPoint(x: size.width - 1.0, y: 1.0))
++                    context.addLine(to: CGPoint(x: 1.0, y: size.height - 1.0))
++                    context.strokePath()
++                })
++                self.separator.backgroundColor = theme.list.itemPlainSeparatorColor.cgColor
++            }
++            
++            let iconFrame = CGRect(origin: CGPoint(x: 10.0, y: 9.0), size: CGSize(width: 34.0, height: 34.0))
++            transition.setFrame(view: self.iconBackground, frame: iconFrame)
++            if let image = self.icon.image {
++                transition.setFrame(view: self.icon, frame: image.size.centered(in: iconFrame))
++            }
++            
++            let closeFrame = CGRect(origin: CGPoint(x: size.width - 44.0, y: 0.0), size: CGSize(width: 44.0, height: size.height))
++            transition.setFrame(view: self.deleteButton, frame: closeFrame)
++            if let image = self.closeIcon.image {
++                transition.setFrame(view: self.closeIcon, frame: image.size.centered(in: closeFrame))
++            }
++            transition.setFrame(view: self.selectButton, frame: CGRect(origin: CGPoint(), size: CGSize(width: closeFrame.minX, height: size.height)))
++            
++            let titleString: String
++            if let replyText, !replyText.isEmpty {
++                titleString = strings.Chat_ShelvedDraft_ReplyTitle(replyText).string
++            } else {
++                titleString = strings.Chat_ShelvedDraft_Title
++            }
++            let textFont = Font.regular(14.0)
++            let textColor = theme.chat.inputPanel.primaryTextColor
++            let textString = NSMutableAttributedString(attributedString: ShelvedDraftsPanelComponent.previewText(draft.inputState.content, strings: strings))
++            textString.addAttributes([.font: textFont, .foregroundColor: textColor], range: NSRange(location: 0, length: textString.length))
++            
++            let textX: CGFloat = iconFrame.maxX + 10.0
++            let textContainerSize = CGSize(width: max(1.0, closeFrame.minX - textX), height: 100.0)
++            let titleSize = self.title.update(
++                transition: .immediate,
++                component: AnyComponent(MultilineTextComponent(
++                    text: .plain(NSAttributedString(string: titleString, font: Font.medium(14.0), textColor: accentColor)),
++                    maximumNumberOfLines: 1
++                )),
++                environment: {},
++                containerSize: textContainerSize
++            )
++            let textSize = self.text.update(
++                transition: .immediate,
++                component: AnyComponent(MultilineTextWithEntitiesComponent(
++                    context: context,
++                    animationCache: context.animationCache,
++                    animationRenderer: context.animationRenderer,
++                    placeholderColor: textColor.withAlphaComponent(0.1),
++                    text: .plain(renderInstantPagePreviewIcons(textString, font: textFont, textColor: textColor)),
++                    displaysAsynchronously: false
++                )),
++                environment: {},
++                containerSize: textContainerSize
++            )
++            for (view, size, y) in [(self.title, titleSize, 8.0 as CGFloat), (self.text, textSize, 26.0 as CGFloat)] {
++                if let textView = view.view {
++                    if textView.superview == nil {
++                        textView.isUserInteractionEnabled = false
++                        textView.layer.anchorPoint = CGPoint()
++                        self.insertSubview(textView, belowSubview: self.selectButton)
++                    }
++                    // Its size at once, only its position animated.
++                    textView.bounds = CGRect(origin: CGPoint(), size: size)
++                    transition.setPosition(view: textView, position: CGPoint(x: textX, y: y))
++                }
++            }
++            
++            self.selectButton.accessibilityLabel = titleString
++            self.selectButton.accessibilityValue = instantPagePreviewPlainText(textString)
++            self.deleteButton.accessibilityLabel = strings.Chat_ShelvedDraft_Delete
++            
++            transition.setFrame(layer: self.separator, frame: CGRect(origin: CGPoint(x: textX, y: 0.0), size: CGSize(width: max(0.0, size.width - textX), height: UIScreenPixel)))
++            transition.setAlpha(layer: self.separator, alpha: displaySeparator ? 1.0 : 0.0)
++        }
++    }
++    
++    /// Rows are buttons, which a scroll view does not take a touch back from by default.
++    private final class ScrollView: UIScrollView {
++        override func touchesShouldCancel(in view: UIView) -> Bool {
++            return true
++        }
++    }
++    
++    public final class View: UIView {
++        private let scrollView: ScrollView
++        private var rows: [Int64: RowView] = [:]
++        
++        private var component: ShelvedDraftsPanelComponent?
++        private weak var state: EmptyComponentState?
++        private var isUpdating: Bool = false
++        
++        private var replyIds: [EngineMessage.Id] = []
++        private var replyTexts: [EngineMessage.Id: String] = [:]
++        private var deletedReplyIds = Set<EngineMessage.Id>()
++        private var repliesDisposable: Disposable?
++        
++        override init(frame: CGRect) {
++            self.scrollView = ScrollView()
++            self.scrollView.showsVerticalScrollIndicator = false
++            self.scrollView.alwaysBounceVertical = false
++            self.scrollView.contentInsetAdjustmentBehavior = .never
++            self.scrollView.delaysContentTouches = false
++            self.scrollView.scrollsToTop = false
++            
++            super.init(frame: frame)
++            
++            self.addSubview(self.scrollView)
++        }
++        
++        required init?(coder: NSCoder) {
++            fatalError("init(coder:) has not been implemented")
++        }
++        
++        deinit {
++            self.repliesDisposable?.dispose()
++        }
++        
++        func update(component: ShelvedDraftsPanelComponent, availableSize: CGSize, state: EmptyComponentState, environment: Environment<Empty>, transition: ComponentTransition) -> CGSize {
++            self.isUpdating = true
++            defer {
++                self.isUpdating = false
++            }
++            self.component = component
++            self.state = state
++            
++            var replyIds: [EngineMessage.Id] = []
++            for draft in component.drafts {
++                if let messageId = draft.replyMessageSubject?.messageId, !replyIds.contains(messageId) {
++                    replyIds.append(messageId)
++                }
++            }
++            if self.replyIds != replyIds {
++                self.replyIds = replyIds
++                self.repliesDisposable?.dispose()
++                self.repliesDisposable = (component.context.engine.data.subscribe(EngineDataMap(
++                    replyIds.map { TelegramEngine.EngineData.Item.Messages.Message(id: $0) }
++                ))
++                |> deliverOnMainQueue).startStrict(next: { [weak self] messages in
++                    guard let self, let component = self.component else {
++                        return
++                    }
++                    var replyTexts: [EngineMessage.Id: String] = [:]
++                    var deletedReplyIds = Set<EngineMessage.Id>()
++                    for (id, message) in messages {
++                        guard let message else {
++                            deletedReplyIds.insert(id)
++                            continue
++                        }
++                        let presentationData = component.context.sharedContext.currentPresentationData.with { $0 }
++                        let (text, _, _) = descriptionStringForMessage(
++                            contentSettings: component.context.currentContentSettings.with { $0 },
++                            message: message,
++                            strings: component.strings,
++                            nameDisplayOrder: presentationData.nameDisplayOrder,
++                            dateTimeFormat: presentationData.dateTimeFormat,
++                            accountPeerId: component.context.account.peerId
++                        )
++                        replyTexts[id] = trimToLineCount(text.string, lineCount: 1)
++                    }
++                    if self.replyTexts != replyTexts || self.deletedReplyIds != deletedReplyIds {
++                        self.replyTexts = replyTexts
++                        self.deletedReplyIds = deletedReplyIds
++                        if !self.isUpdating {
++                            self.state?.updated(transition: .immediate, isLocal: true)
++                        }
++                    }
++                })
++            }
++            
++            let rowHeight = ShelvedDraftsPanelComponent.rowHeight
++            let contentHeight = CGFloat(component.drafts.count) * rowHeight
++            let size = CGSize(width: availableSize.width, height: min(contentHeight, floor(rowHeight * ShelvedDraftsPanelComponent.maxVisibleRows)))
++            
++            let isFirstTime = self.rows.isEmpty
++            var insertedRow = false
++            var validIds = Set<Int64>()
++            for i in 0 ..< component.drafts.count {
++                let draft = component.drafts[i]
++                validIds.insert(draft.id)
++                
++                let rowFrame = CGRect(origin: CGPoint(x: 0.0, y: CGFloat(i) * rowHeight), size: CGSize(width: size.width, height: rowHeight))
++                let row: RowView
++                var rowTransition = transition
++                if let current = self.rows[draft.id] {
++                    row = current
++                } else {
++                    rowTransition = .immediate
++                    row = RowView()
++                    row.frame = rowFrame
++                    self.rows[draft.id] = row
++                    self.scrollView.insertSubview(row, at: 0)
++                    if !isFirstTime {
++                        insertedRow = true
++                        transition.animateAlpha(view: row, from: 0.0, to: 1.0)
++                    }
++                }
++                row.openAction = { [weak self] in
++                    guard let self else {
++                        return
++                    }
++                    self.component?.open(draft, draft.replyMessageSubject.flatMap { !self.deletedReplyIds.contains($0.messageId) } ?? true)
++                }
++                row.deleteAction = { [weak self] in
++                    self?.component?.delete(draft)
++                }
++                rowTransition.setFrame(view: row, frame: rowFrame)
++                
++                let replyText: String?
++                if let replySubject = draft.replyMessageSubject, !self.deletedReplyIds.contains(replySubject.messageId) {
++                    replyText = replySubject.quote.flatMap { trimToLineCount($0.text, lineCount: 1) } ?? self.replyTexts[replySubject.messageId]
++                } else {
++                    replyText = nil
++                }
++                row.update(context: component.context, theme: component.theme, strings: component.strings, draft: draft, replyText: replyText, displaySeparator: i != 0, width: size.width, transition: rowTransition)
++            }
++            for (id, row) in self.rows where !validIds.contains(id) {
++                self.rows.removeValue(forKey: id)
++                row.isUserInteractionEnabled = false
++                transition.setAlpha(view: row, alpha: 0.0, completion: { [weak row] _ in
++                    row?.removeFromSuperview()
++                })
++            }
++            
++            transition.setFrame(view: self.scrollView, frame: CGRect(origin: CGPoint(), size: size))
++            let contentSize = CGSize(width: size.width, height: contentHeight)
++            if self.scrollView.contentSize != contentSize {
++                self.scrollView.contentSize = contentSize
++            }
++            self.scrollView.isScrollEnabled = contentHeight > size.height
++            let maxOffset = max(0.0, contentHeight - size.height)
++            if insertedRow {
++                // The newest draft is the first one.
++                transition.setBounds(view: self.scrollView, bounds: CGRect(origin: CGPoint(), size: size))
++            } else if self.scrollView.bounds.minY > maxOffset {
++                transition.setBounds(view: self.scrollView, bounds: CGRect(origin: CGPoint(x: 0.0, y: maxOffset), size: size))
++            }
++            
++            return size
++        }
++    }
++    
++    public func makeView() -> View {
++        return View(frame: CGRect())
++    }
++    
++    public func update(view: View, availableSize: CGSize, state: EmptyComponentState, environment: Environment<Empty>, transition: ComponentTransition) -> CGSize {
++        return view.update(component: self, availableSize: availableSize, state: state, environment: environment, transition: transition)
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
+index 6444271d..7c5fd765 100644
+--- a/submodules/TelegramUI/Sources/AppDelegate.swift
++++ b/submodules/TelegramUI/Sources/AppDelegate.swift
+@@ -710,14 +710,21 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+         let isUITest = CommandLine.arguments.contains("--ui-test")
+ 
+         let rootPath: String
+-        if isUITest {
++        if OfflineDemo.isEnabled {
++            // The offline demo's account lives apart from any real one and starts afresh at every launch.
++            let demoDataPath = appGroupUrl.path + "/telegram-offline-demo-data"
++            if !OfflineDemo.keepsData {
++                let _ = try? FileManager.default.removeItem(atPath: demoDataPath)
++            }
++            rootPath = rootPathForBasePath(demoDataPath)
++        } else if isUITest {
+             let testDataPath = appGroupUrl.path + "/telegram-ui-tests-data"
+             let _ = try? FileManager.default.removeItem(atPath: testDataPath)
+             rootPath = rootPathForBasePath(testDataPath)
+         } else {
+             rootPath = rootPathForBasePath(appGroupUrl.path)
+         }
+-        if !isUITest {
++        if !isUITest && !OfflineDemo.isEnabled {
+             performAppGroupUpgrades(appGroupPath: appGroupUrl.path, rootPath: rootPath)
+         }
+         
+@@ -1473,6 +1480,11 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+             |> deliverOnMainQueue
+             |> map { accountAndSettings -> UnauthorizedApplicationContext? in
+                 return accountAndSettings.flatMap { account, otherAccountPhoneNumbers in
++                    if OfflineDemo.isEnabled {
++                        // No sign-in: the demo account is seeded locally, and the app switches to it.
++                        let _ = OfflineDemo.seedAccount(accountManager: sharedApplicationContext.sharedContext.accountManager, account: account, seed: offlineDemoSeed()).startStandalone()
++                        return nil
++                    }
+                     return UnauthorizedApplicationContext(apiId: buildConfig.apiId, apiHash: buildConfig.apiHash, sharedContext: sharedApplicationContext.sharedContext, account: account, otherAccountPhoneNumbers: otherAccountPhoneNumbers)
+                 }
+             }
+@@ -1516,6 +1528,10 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+                     self.mainWindow.debugAction = nil
+                     self.mainWindow.viewController = context.rootController
+                     
++                    if OfflineDemo.isEnabled {
++                        OfflineDemoController.start(context: context.context)
++                    }
++                    
+                     #if DEBUG
+                     if firstTime {
+                         self.runCommentsCacheResetLaunchArguments(context: context.context)
+diff --git a/submodules/TelegramUI/Sources/ApplicationContext.swift b/submodules/TelegramUI/Sources/ApplicationContext.swift
+index 36e9aaa0..026f8397 100644
+--- a/submodules/TelegramUI/Sources/ApplicationContext.swift
++++ b/submodules/TelegramUI/Sources/ApplicationContext.swift
+@@ -98,6 +98,18 @@ final class UnauthorizedApplicationContext {
+     }
+ }
+ 
++/// Both signals' values, as they come (the offline demo's scripted messages beside received ones).
++private func offlineDemoMerged<T>(_ lhs: Signal<T, NoError>, _ rhs: Signal<T, NoError>) -> Signal<T, NoError> {
++    return Signal { subscriber in
++        let lhsDisposable = lhs.start(next: subscriber.putNext)
++        let rhsDisposable = rhs.start(next: subscriber.putNext)
++        return ActionDisposable {
++            lhsDisposable.dispose()
++            rhsDisposable.dispose()
++        }
++    }
++}
++
+ final class AuthorizedApplicationContext {
+     let sharedApplicationContext: SharedApplicationContext
+     let mainWindow: Window1
+@@ -300,7 +312,9 @@ final class AuthorizedApplicationContext {
+         }))
+ 
+         let engine = context.engine
+-        self.notificationMessagesDisposable.set((context.account.stateManager.notificationMessages
++        // The offline demo's scripted messages arrive as received ones do (`OfflineDemo`).
++        let receivedNotificationMessages = OfflineDemo.isEnabled ? offlineDemoMerged(context.account.stateManager.notificationMessages, OfflineDemo.notificationMessages) : context.account.stateManager.notificationMessages
++        self.notificationMessagesDisposable.set((receivedNotificationMessages
+         |> mapToSignal { messageList in
+             return engine.data.get(EngineDataMap(
+                 messageList.compactMap { item -> TelegramEngine.EngineData.Item.Messages.ChatListIndex? in
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatMessageDisplaySendMessageOptions.swift b/submodules/TelegramUI/Sources/Chat/ChatMessageDisplaySendMessageOptions.swift
+index 1001ce26..036ea760 100644
+--- a/submodules/TelegramUI/Sources/Chat/ChatMessageDisplaySendMessageOptions.swift
++++ b/submodules/TelegramUI/Sources/Chat/ChatMessageDisplaySendMessageOptions.swift
+@@ -257,6 +257,15 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
+                 }
+             }
+             
++            // Finish Later, for a written text (not a recording or a forward): the same menu that sends it also puts it aside.
++            var finishLater: (() -> Bool)?
++            let interfaceState = selfController.presentationInterfaceState.interfaceState
++            if mediaPreview == nil, selfController.chatDisplayNode.canShelveDrafts, interfaceState.forwardMessageIds == nil, interfaceState.postSuggestionState == nil, !interfaceState.composeInputState.content.isEmptyWhitespaceTrimmed {
++                finishLater = { [weak selfController] in
++                    return selfController?.chatDisplayNode.shelveComposedText() ?? false
++                }
++            }
++            
+             let controller = makeChatSendMessageActionSheetController(
+                 initialData: initialData,
+                 context: selfController.context,
+@@ -284,7 +293,8 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
+                     hasTimers: false,
+                     sendPaidMessageStars: selfController.presentationInterfaceState.sendPaidMessageStars,
+                     isMonoforum: selfController.presentationInterfaceState.renderedPeer?.peer?.isMonoForum ?? false,
+-                    aiRewrite: aiRewrite
++                    aiRewrite: aiRewrite,
++                    finishLater: finishLater
+                 )),
+                 hasEntityKeyboard: hasEntityKeyboard,
+                 gesture: gesture,
+diff --git a/submodules/TelegramUI/Sources/ChatControllerNode.swift b/submodules/TelegramUI/Sources/ChatControllerNode.swift
+index ea9b3ab6..54e38905 100644
+--- a/submodules/TelegramUI/Sources/ChatControllerNode.swift
++++ b/submodules/TelegramUI/Sources/ChatControllerNode.swift
+@@ -64,6 +64,7 @@ import LiveLocationHeaderPanelComponent
+ import TranslateHeaderPanelComponent
+ import AdPanelHeaderPanelComponent
+ import MessageFeeHeaderPanelComponent
++import ShelvedDraftsPanelComponent
+ import LegacyChatHeaderPanelComponent
+ import ChatSearchNavigationContentNode
+ import GroupCallHeaderPanelComponent
+@@ -2270,6 +2271,27 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
+             self.inputPanelNode = nil
+         }
+         
++        // Here, with the input panel of this very layout in place: the shelf shows only above the text field.
++        let shelvedDrafts = self.chatPresentationInterfaceState.interfaceState.shelvedDrafts
++        if !shelvedDrafts.isEmpty, self.displayShelvedDrafts {
++            footerPanels.append(HeaderPanelContainerComponent.Panel(
++                key: "shelvedDrafts",
++                orderIndex: 1,
++                component: AnyComponent(ShelvedDraftsPanelComponent(
++                    context: self.context,
++                    theme: self.chatPresentationInterfaceState.theme,
++                    strings: self.chatPresentationInterfaceState.strings,
++                    drafts: shelvedDrafts,
++                    open: { [weak self] draft, keepReply in
++                        self?.restoreShelvedDraft(id: draft.id, keepReply: keepReply)
++                    },
++                    delete: { [weak self] draft in
++                        self?.deleteShelvedDraft(id: draft.id)
++                    }
++                )))
++            )
++        }
++        
+         if let secondaryInputPanelNode = inputPanelNodes.secondary, !previewing {
+             if secondaryInputPanelNode !== self.secondaryInputPanelNode {
+                 dismissedSecondaryInputPanelNode = self.secondaryInputPanelNode
+@@ -5363,6 +5385,133 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
+         needs.update(peerId: peerId, media: media)
+     }
+ 
++    /// Whether this chat keeps drafts aside (Finish Later): the ordinary chat screen, not scheduled messages or a preview.
++    var canShelveDrafts: Bool {
++        guard case .standard = self.chatPresentationInterfaceState.mode else {
++            return false
++        }
++        switch self.chatPresentationInterfaceState.subject {
++        case .scheduledMessages, .pinnedMessages, .messageOptions, .customChatContents:
++            return false
++        default:
++            return true
++        }
++    }
++    
++    /// The drafts step aside while the input field serves something else.
++    private var displayShelvedDrafts: Bool {
++        let state = self.chatPresentationInterfaceState
++        if !self.canShelveDrafts || !(self.inputPanelNode is ChatTextInputPanelNode) {
++            return false
++        }
++        if state.interfaceState.editMessage != nil || state.interfaceState.selectionState != nil || state.search != nil {
++            return false
++        }
++        if case let .media(_, expanded, _) = state.inputMode, expanded != nil {
++            return false
++        }
++        return true
++    }
++    
++    private func updateShelvedDrafts(_ f: @escaping (ChatInterfaceState) -> ChatInterfaceState) {
++        self.controller?.updateChatPresentationInterfaceState(transition: .animated(duration: 0.4, curve: .spring), interactive: true, saveInterfaceState: true, { state in
++            return state.updatedInterfaceState(f)
++        })
++    }
++    
++    /// Finish Later: the composer's text and reply go to the shelf above the field. False when the shelf is full, and the
++    /// text stays in the field.
++    func shelveComposedText() -> Bool {
++        if self.chatPresentationInterfaceState.interfaceState.shelvedDrafts.count >= ChatInterfaceState.maxShelvedDrafts {
++            // Once the menu has put the text back into the field.
++            Queue.mainQueue().after(0.4) { [weak self] in
++                guard let self else {
++                    return
++                }
++                let _ = self.presentShelvedDraftsToast(text: self.chatPresentationInterfaceState.strings.Chat_ShelvedDraft_Limit("\(ChatInterfaceState.maxShelvedDrafts)").string, undo: nil)
++            }
++            return false
++        }
++        // The new draft may take the place an Undo would need.
++        self.shelvedDraftsUndoToast?.dismiss()
++        
++        let id = Int64.random(in: Int64.min ... Int64.max)
++        self.updateShelvedDrafts { $0.withComposedTextShelved(id: id) }
++        return true
++    }
++    
++    private func restoreShelvedDraft(id: Int64, keepReply: Bool) {
++        let previousState = self.chatPresentationInterfaceState.interfaceState
++        guard let index = previousState.shelvedDrafts.firstIndex(where: { $0.id == id }) else {
++            return
++        }
++        let replacementId = Int64.random(in: Int64.min ... Int64.max)
++        self.updateShelvedDrafts { $0.withShelvedDraftRestored(id: id, replacementId: replacementId, keepReply: keepReply) }
++        self.ensureInputViewFocused()
++        
++        let strings = self.chatPresentationInterfaceState.strings
++        if self.chatPresentationInterfaceState.interfaceState.shelvedDrafts.contains(where: { $0.id == replacementId }) {
++            let _ = self.presentShelvedDraftsToast(text: strings.Chat_ShelvedDraft_Swapped, undo: nil)
++        } else if let previousReply = previousState.replyMessageSubject, previousReply != self.chatPresentationInterfaceState.interfaceState.replyMessageSubject {
++            // Undo puts the draft back, as it is by then, and the reply chosen before.
++            let toast = self.presentShelvedDraftsToast(text: strings.Chat_ShelvedDraft_ReplyReplaced, undo: { [weak self] in
++                self?.updateShelvedDrafts { interfaceState in
++                    let updatedState = interfaceState.withComposedTextShelved(id: id, at: index)
++                    return updatedState == interfaceState ? interfaceState : updatedState.withUpdatedReplyMessageSubject(previousReply)
++                }
++            })
++            self.shelvedDraftsUndoToast = toast
++            self.shelvedDraftsUndoToastNeedsComposer = true
++        }
++    }
++    
++    private func deleteShelvedDraft(id: Int64) {
++        guard let index = self.chatPresentationInterfaceState.interfaceState.shelvedDrafts.firstIndex(where: { $0.id == id }) else {
++            return
++        }
++        let draft = self.chatPresentationInterfaceState.interfaceState.shelvedDrafts[index]
++        let chatLocation = self.chatPresentationInterfaceState.chatLocation
++        let context = self.context
++        self.updateShelvedDrafts { $0.withUpdatedShelvedDrafts($0.shelvedDrafts.filter { $0.id != id }) }
++        let toast = self.presentShelvedDraftsToast(text: self.chatPresentationInterfaceState.strings.Chat_ShelvedDraft_Deleted, undo: { [weak self] in
++            if let self, self.chatPresentationInterfaceState.chatLocation.peerId == chatLocation.peerId, self.chatPresentationInterfaceState.chatLocation.threadId == chatLocation.threadId {
++                self.updateShelvedDrafts { $0.withDeletedDraftReturned(draft, at: index) }
++            } else if let peerId = chatLocation.peerId {
++                // The screen shows another topic by now: the draft returns to its own, stored as `saveInterfaceState` stores it.
++                let threadId = peerId == context.account.peerId && chatLocation.threadId == peerId.toInt64() ? nil : chatLocation.threadId
++                let _ = ChatInterfaceState.update(engine: context.engine, peerId: peerId, threadId: threadId, { $0.withDeletedDraftReturned(draft, at: index) }).startStandalone()
++            }
++        })
++        self.shelvedDraftsUndoToast = toast
++        self.shelvedDraftsUndoToastNeedsComposer = false
++    }
++    
++    /// The toast whose Undo needs a free place on the shelf.
++    private weak var shelvedDraftsUndoToast: UndoOverlayController?
++    /// Its Undo also needs the composer it was shown for, not another topic's.
++    private var shelvedDraftsUndoToastNeedsComposer: Bool = false
++    
++    private func presentShelvedDraftsToast(text: String, undo: (() -> Void)?) -> UndoOverlayController? {
++        guard let controller = self.controller else {
++            return nil
++        }
++        self.shelvedDraftsUndoToast?.dismiss()
++        self.shelvedDraftsUndoToast = nil
++        let toast = UndoOverlayController(
++            presentationData: controller.presentationData,
++            content: .info(title: nil, text: text, timeout: nil, customUndoText: undo == nil ? nil : self.chatPresentationInterfaceState.strings.Undo_Undo),
++            elevatedLayout: false,
++            action: { action in
++                if case .undo = action {
++                    undo?()
++                }
++                return true
++            }
++        )
++        controller.present(toast, in: .current)
++        return toast
++    }
++    
+     func openAICompose() {
+         Task { @MainActor [weak self] in
+             guard let self else {
+@@ -6500,6 +6649,9 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
+     }
+     
+     func prepareSwitchToChatLocation(chatLocation: ChatLocation, historyNode: ChatHistoryListNodeImpl, animationDirection: ChatControllerAnimateInnerChatSwitchDirection?) {
++        if self.shelvedDraftsUndoToastNeedsComposer {
++            self.shelvedDraftsUndoToast?.dismiss()
++        }
+         self.chatLocation = chatLocation
+         if historyNode === self.historyNode {
+             historyNode.updateChatLocation(chatLocation: chatLocation)
+diff --git a/submodules/TelegramUI/Sources/OfflineDemoSeed.swift b/submodules/TelegramUI/Sources/OfflineDemoSeed.swift
+new file mode 100644
+index 00000000..071aeea0
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/OfflineDemoSeed.swift
+@@ -0,0 +1,115 @@
++import Foundation
++import UIKit
++import SwiftSignalKit
++import TelegramCore
++import AccountContext
++import TelegramNotices
++import DeviceAccess
++
++// The offline demo's account (`OfflineDemo`): fictional people and chats, and scripted events sent from the Mac while
++// recording: xcrun simctl spawn <device> notifyutil -p <event>. Every name and message is made up; no avatar is a photo.
++
++private enum OfflineDemoPeople {
++    static let me = OfflineDemo.Person(id: 7_000_001, firstName: "Alex", lastName: "Rivera")
++    static let anna = OfflineDemo.Person(id: 7_000_010, firstName: "Anna", lastName: "Kovač", isOnline: true)
++    static let max = OfflineDemo.Person(id: 7_000_011, firstName: "Max", lastName: "Ilyin")
++    static let sofia = OfflineDemo.Person(id: 7_000_012, firstName: "Sofia", lastName: "Marin")
++    static let dan = OfflineDemo.Person(id: 7_000_013, firstName: "Dan", lastName: "Kowalski")
++    static let mom = OfflineDemo.Person(id: 7_000_020, firstName: "Mom", lastName: nil)
++
++    static let designTeam = OfflineDemo.Group(id: 7_100_001, title: "Design Team", memberCount: 8)
++    static let family = OfflineDemo.Group(id: 7_100_010, title: "Family", memberCount: 5)
++}
++
++func offlineDemoSeed() -> OfflineDemo.Seed {
++    typealias P = OfflineDemoPeople
++    let minute: Int32 = 60
++    return OfflineDemo.Seed(
++        me: P.me,
++        people: [P.anna, P.max, P.sofia, P.dan, P.mom],
++        contacts: [P.anna.peerId, P.max.peerId, P.sofia.peerId, P.dan.peerId, P.mom.peerId],
++        groups: [P.designTeam, P.family],
++        chats: [
++            OfflineDemo.SeedChat(peerId: P.anna.peerId, messages: [
++                OfflineDemo.SeedMessage(authorId: P.anna.peerId, text: "Hi! Sent you the new onboarding mockups yesterday", secondsAgo: 9 * minute),
++                OfflineDemo.SeedMessage(authorId: P.me.peerId, text: "Got them, thank you!", secondsAgo: 8 * minute, isIncoming: false),
++                OfflineDemo.SeedMessage(authorId: P.anna.peerId, text: "What do you think of them? I'd love detailed feedback 🙏", secondsAgo: 2 * minute)
++            ], unreadCount: 0),
++            OfflineDemo.SeedChat(peerId: P.designTeam.peerId, messages: [
++                OfflineDemo.SeedMessage(authorId: P.sofia.peerId, text: "Standup moved to 11", secondsAgo: 95 * minute),
++                OfflineDemo.SeedMessage(authorId: P.dan.peerId, text: "Exported the icons to the shared folder", secondsAgo: 38 * minute)
++            ], unreadCount: 0),
++            OfflineDemo.SeedChat(peerId: P.max.peerId, messages: [
++                OfflineDemo.SeedMessage(authorId: P.max.peerId, text: "Lunch tomorrow?", secondsAgo: 130 * minute),
++                OfflineDemo.SeedMessage(authorId: P.max.peerId, text: "Sure!", secondsAgo: 120 * minute, isIncoming: false)
++            ], unreadCount: 0),
++            OfflineDemo.SeedChat(peerId: P.mom.peerId, messages: [
++                OfflineDemo.SeedMessage(authorId: P.mom.peerId, text: "Call me when you're free", secondsAgo: 190 * minute)
++            ], unreadCount: 0),
++            OfflineDemo.SeedChat(peerId: P.family.peerId, messages: [
++                OfflineDemo.SeedMessage(authorId: P.mom.peerId, text: "Photos from Sunday are in the album", secondsAgo: 260 * minute)
++            ], unreadCount: 0)
++        ],
++        folders: [],
++        startDate: Date()
++    )
++}
++
++/// The demo's running part, once the seeded account is open.
++final class OfflineDemoController {
++    private static var current: OfflineDemoController?
++
++    private let context: AccountContext
++
++    private static let events = ["offlinedemo.msg.anna", "offlinedemo.sent.anna", "offlinedemo.read.anna", "offlinedemo.thanks.anna"]
++
++    static func start(context: AccountContext) {
++        if self.current != nil {
++            return
++        }
++        self.current = OfflineDemoController(context: context)
++    }
++
++    private init(context: AccountContext) {
++        self.context = context
++
++        // The demo account never asks for contacts or notifications access, so the Contacts and Settings tabs would
++        // show their "!" permission warnings. Mark both as dismissed, as tapping them away in the real app does.
++        let now = Int32(Date().timeIntervalSince1970)
++        ApplicationSpecificNotice.setPermissionWarning(accountManager: context.sharedContext.accountManager, permission: .contacts, value: now)
++        ApplicationSpecificNotice.setPermissionWarning(accountManager: context.sharedContext.accountManager, permission: .notifications, value: now)
++        // The one-time tips of a chat, as already seen.
++        let _ = ApplicationSpecificNotice.incrementChatMediaMediaRecordingTips(accountManager: context.sharedContext.accountManager, count: 10).startStandalone()
++        let _ = ApplicationSpecificNotice.incrementChatMessageOptionsTip(accountManager: context.sharedContext.accountManager, count: 10).startStandalone()
++        let _ = ApplicationSpecificNotice.incrementChatTextSelectionTips(accountManager: context.sharedContext.accountManager, count: 10).startStandalone()
++        let _ = ApplicationSpecificNotice.incrementChatReplyOptionsTip(accountManager: context.sharedContext.accountManager, count: 10).startStandalone()
++
++        let center = CFNotificationCenterGetDarwinNotifyCenter()
++        for name in OfflineDemoController.events {
++            CFNotificationCenterAddObserver(center, nil, { _, _, name, _, _ in
++                guard let value = name?.rawValue as String? else {
++                    return
++                }
++                DispatchQueue.main.async {
++                    OfflineDemoController.current?.handle(event: value)
++                }
++            }, name as CFString, nil, .deliverImmediately)
++        }
++    }
++
++    private func handle(event: String) {
++        typealias P = OfflineDemoPeople
++        switch event {
++        case "offlinedemo.msg.anna":
++            let _ = OfflineDemo.deliverIncoming(account: self.context.account, chatId: P.anna.peerId, authorId: P.anna.peerId, text: "Quick one: what time is the call today?", date: Date()).startStandalone()
++        case "offlinedemo.thanks.anna":
++            let _ = OfflineDemo.deliverIncoming(account: self.context.account, chatId: P.anna.peerId, authorId: P.anna.peerId, text: "Thanks, see you there!", date: Date()).startStandalone()
++        case "offlinedemo.sent.anna":
++            let _ = OfflineDemo.confirmOutgoing(account: self.context.account, chatId: P.anna.peerId).startStandalone()
++        case "offlinedemo.read.anna":
++            let _ = OfflineDemo.markOutgoingRead(account: self.context.account, chatId: P.anna.peerId).startStandalone()
++        default:
++            break
++        }
++    }
++}
