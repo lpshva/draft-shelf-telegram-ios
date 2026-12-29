@@ -6,6 +6,8 @@ long reply is back in the field, ready to finish.
 
 Demo video: [`demo-small.mp4`](demo-small.mp4) (loops).
 
+https://github.com/user-attachments/assets/a07e00eb-4bd2-409f-90fb-e7dec6f61041
+
 | | | |
 |---|---|---|
 | ![Finish Later in the Send menu](screenshots/1-finish-later.png) | ![The draft above the field](screenshots/2-draft-card.png) | ![Text and quote are back](screenshots/3-draft-restored.png) |
