@@ -21,24 +21,39 @@ https://github.com/user-attachments/assets/a07e00eb-4bd2-409f-90fb-e7dec6f61041
    There is no separate button.
 2. The text, its reply or quote, dismissed link previews and message effect go to a **Draft** card above the field.
 3. Tap the card to take everything back, edit it and send it.
-4. If the field already has text, the two change places, so neither is lost.
+4. If the field already has text, the two change places: what you were writing becomes the draft.
 5. If you had only picked a message to reply to, that reply stays, unless the draft has a reply of its own. Then a
    note says so, with Undo.
 6. If the message a draft replies to has been deleted since, the text returns on its own.
 7. The cross deletes a draft, with Undo. A chat keeps up to five drafts; at the limit, Finish Later explains why and
    leaves the text in the field.
 
-The drafts step aside while you edit or select messages, search in the chat, or use an input panel other than the text
-field.
+The drafts step aside while you edit or select messages, search in the chat, record a voice or video message or have one
+recorded in the field, suggest a post to a channel, or use an input panel other than the text field.
+
+If Telegram refuses to send a message, for example a very long one in a group with slow mode, the text stays in the field
+and Finish Later still puts it aside.
+
+If the same chat is open twice, for example through View in Chat, both screens show the same drafts, and neither erases
+what was put aside on the other. If each screen has a text of its own, the one saved last stays in the field and the other
+becomes a draft, even if the chat already has five.
+
+If the "Always use in this chat" AI style is still rewriting a message you sent, Finish Later or a tap on a card stops
+it, and nothing is sent. Until the AI answers, the draft keeps your own words; once its text has started to appear in the
+field, the draft keeps the AI's version.
 
 ## How it is built
 
 - **`ChatInterfaceState`**: `shelvedDrafts`, stored with the rest of the chat's compose state, per chat and per topic.
-  Shelving, restoring, the limit and Undo are pure functions of that state.
+  Shelving, restoring, the limit, Undo and merging with the stored state are pure functions of that state.
 - **`ChatSendMessageActionUI`**: the menu item.
 - **`ShelvedDraftsPanelComponent`** (new): the cards. Custom emoji are drawn as emoji; a draft that is only a table or
   a photo is shown as in the chat list.
 - **`ChatControllerNode`**: places the cards in the existing panel stack above the field and handles taps and toasts.
+- **`ChatController`**: when it saves the compose state, it keeps the stored drafts unless this screen changed them, and
+  reads them again when the chat comes back on screen.
+- **`ChatTextInputPanelNode`**: when a text moves to or from a card, stops an AI rewrite, Enhance with its Undo, and a send
+  waiting for dictation or for a voice message's transcript, because they all belong to the text that was in the field.
 - Strings are in `en.lproj/Localizable.strings` under `Chat.ShelvedDraft.*` and
   `Conversation.SendMessage.FinishLater`. English only.
 
@@ -112,29 +127,105 @@ It runs only with `--draft-shelf-demo`. To take the feature without the demo, le
 
 ## Verification and limits
 
-Checked on screen in the iPhone 17 simulator (iOS 27.3) with the demo account:
+Checked on screen in the iPhone 17 simulator (iOS 27.3) with the demo account.
 
-- the whole path in the video, and swapping a draft with text already in the field;
-- the cards return after selecting messages and cancelling, and after closing the in-chat search;
-- restarting the app keeps the drafts and their replies;
+In this version, in the build made from this patch:
+
+- Finish Later in the Send menu puts the text and its reply into a card;
+- a short answer is sent while the card stays;
+- a tap on the card, with a new text in the field: the two change places, the reply comes back, and a note says so;
+- the restored text is sent with its reply, and the other draft then returns to the empty field.
+
+In this version, in a build that also had temporary test hooks. Both went wrong in the previous version, and that was seen
+on screen first:
+
+- Enhance is run a second time, a card is tapped while it works, and the AI answers with an error: the restored draft
+  stays, and Enhance's Undo is gone;
+- Send on a voice message's transcript, then a tap on a card before the transcript has reached the field: the two texts
+  change places and nothing is sent.
+
+Also in that build: the same transcript sent without touching a card goes as usual.
+
+In the previous version, in a clean build:
+
+- a tap on a card right after a message is sent returns the text and its reply;
+- Schedule Message, then a new text and a tap on a card: the two texts change places;
+- Finish Later after that: both texts are drafts.
+
+In the previous version, in a build that also had temporary test hooks:
+
+- Schedule Message, then a new text and Finish Later: the text becomes a draft;
+- Schedule Message, then a new text and a tap on a card: the two texts change places;
+- Schedule Message in a forum topic, then a new text and a switch to All and back: the text is still in the field;
+- an AI rewrite on send, then a tap on a card, or Finish Later: nothing is sent;
+- an AI rewrite left to finish, which sends as usual;
+- Enhance, then a tap on a card, also while Enhance is still typing its text in: the restored draft stays, and Enhance's
+  Undo is gone.
+
+In an earlier version (v6), in a clean build:
+
+- the cards hide while messages are selected and during the in-chat search, and return after;
+- restarting the app keeps the drafts and the text in the field;
 - five drafts with scrolling, and the explanation at the limit;
-- Undo after deleting a draft, also after switching to another topic: the draft returns to its own topic;
-- replacing a chosen reply, with Undo;
+- Undo after deleting a draft;
+- a draft's reply replacing a chosen one, with the note about it;
 - a deleted message that a draft replied to: the text returns without it;
-- previews of multi-line text and of a table; a forum topic; light and dark themes.
+- light and dark themes.
 
-Ten unit tests in `ChatInterfaceStatePersistenceTests` pass. Seven of them are new: storage, shelving, swap, reply, a
-deleted reply target, the limit and Undo.
+In the same version, in a build that also had temporary test hooks:
+
+- a refused message, then Finish Later: the whole text becomes a draft;
+- a refused message, then a tap on another card: the two texts change places;
+- the same chat open twice, with the text changed on one screen and swapped with a draft there: both texts are still there
+  after going back, after leaving the chat and after restarting the app;
+- tapping a card right after Send: the message is sent once and the draft stays in the field;
+- switching from a forum topic right after Send: the message is sent once and the topic's field is empty.
+
+In still earlier versions, not repeated since:
+
+- Undo after switching to another topic, and Undo after a replaced reply;
+- previews of multi-line text and of a table;
+- the same chat open twice: a draft put aside or deleted on one screen is the same on the other;
+- the cards hide while a recorded voice message is in the field and while a post is being suggested, and return after;
+- a reply from a forum's All view while its General topic is closed: Finish Later is not offered.
+
+The test hooks are not in the patch. They simulated the AI answers, slowed down the transcript's way into the field and set
+up the second copy of the chat, the recorded voice message and its transcript, the post suggestion, the forum, the group
+with slow mode, a very long text and a slow database.
+
+Nineteen unit tests in `ChatInterfaceStatePersistenceTests` pass. Sixteen of them are new: storage, shelving, swap, reply,
+a deleted reply target, the limit, Undo, the same chat open twice and a text written after a send. They were last run in
+the previous version; the code they test has not changed since.
+
+Five new unit tests in `ChatTextInputPanelDictationReplacedTextTests` pass: what happens to Enhance and to a transcript's
+send when another text comes into the field. Three of them fail with the previous behavior.
+
+Covered by unit tests or by reading the code, not seen on screen: Undo when a chat has more than five drafts, a table kept
+when the chat is open twice, a short text with its own reply kept there too, a card tapped after Send during dictation, and
+a switch to another topic right after Send on a transcript.
 
 Not checked:
 
 - a real account, a real server and a physical device;
-- channels, other screen sizes, iPad, and right-to-left languages;
+- the real AI service, and recording or dictation with a real microphone;
+- channels and their direct messages;
+- other screen sizes, iPad, and right-to-left languages;
 - the picture of a custom emoji in a preview: it cannot be downloaded offline, only its place was seen.
 
 Known limits:
 
-- Finish Later is offered for text only, not with media, files or forwarded messages.
+- Finish Later is offered for what is written in the text field, not for attached media, files or forwarded messages.
+- It is not offered where the text field exists only because a message was chosen to reply to, such as the shared list of
+  a channel's direct messages: without the reply, the field would disappear together with the draft.
+- With the same chat open twice, a text erased on one screen can come back as a draft from the other screen, which still had
+  it. Keeping a spare text was preferred to losing one.
+- There too, if one text is only the beginning of the other and has no reply of its own, it counts as an earlier version of
+  it and does not become a draft.
+- In bots that open a new topic for every message, the chat moves to the new topic after you send, and the drafts stay in
+  the main chat. They are not lost, but you have to go back for them. Found by reading the code.
+- After dictation, Telegram's Enhance button covers part of the lowest card until you edit the text.
+- A tap on a card at the very moment a message is being sent may not register. The draft stays in its card; tap again.
+- When a group becomes a supergroup, its drafts stay with the old group.
 - Drafts stay on this device and are not synchronized. The chat list does not mark a chat that has them.
 - If the app freezes for most of a second while Send is held, the message can be sent although the menu opens. This was
   seen only on an overloaded Mac, without touching Finish Later, so it appears to come from the existing Send button.

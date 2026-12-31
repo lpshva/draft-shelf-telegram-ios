@@ -28,7 +28,7 @@ index 29d4ed12..4b720711 100644
      ],
  )
 diff --git a/submodules/ChatInterfaceState/Sources/ChatInterfaceState.swift b/submodules/ChatInterfaceState/Sources/ChatInterfaceState.swift
-index e50d5d39..2c224752 100644
+index e50d5d39..88be2630 100644
 --- a/submodules/ChatInterfaceState/Sources/ChatInterfaceState.swift
 +++ b/submodules/ChatInterfaceState/Sources/ChatInterfaceState.swift
 @@ -509,6 +509,27 @@ public final class ChatInterfaceState: Codable, Equatable {
@@ -162,7 +162,7 @@ index e50d5d39..2c224752 100644
      }
      
      public func withToggledSelectedMessages(_ messageIds: [EngineMessage.Id], value: Bool) -> ChatInterfaceState {
-@@ -888,51 +920,112 @@ public final class ChatInterfaceState: Codable, Equatable {
+@@ -888,51 +920,151 @@ public final class ChatInterfaceState: Codable, Equatable {
                  selectedIds.remove(messageId)
              }
          }
@@ -237,14 +237,19 @@ index e50d5d39..2c224752 100644
 +        return ShelvedDraft(id: id, inputState: self.composeInputState, disableUrlPreviews: self.composeDisableUrlPreviews, replyMessageSubject: self.replyMessageSubject, sendMessageEffect: self.sendMessageEffect)
 +    }
 +    
++    /// Whether the composer holds the message it held in `other`: the same text, wherever the caret is, and the same reply.
++    public func hasSameComposedMessage(as other: ChatInterfaceState) -> Bool {
++        return self.composeInputState.content == other.composeInputState.content && self.replyMessageSubject == other.replyMessageSubject
++    }
++    
 +    /// Puts the composer's text and its reply aside, leaving the composer empty. Unchanged when nothing is written or the
-+    /// shelf is full.
-+    public func withComposedTextShelved(id: Int64, at index: Int = 0) -> ChatInterfaceState {
-+        guard self.shelvedDrafts.count < ChatInterfaceState.maxShelvedDrafts, let draft = self.composedDraft(id: id) else {
++    /// shelf is full. With an `index` it is an Undo: a draft goes back where it was, even past the limit.
++    public func withComposedTextShelved(id: Int64, at index: Int? = nil) -> ChatInterfaceState {
++        guard index != nil || self.shelvedDrafts.count < ChatInterfaceState.maxShelvedDrafts, let draft = self.composedDraft(id: id) else {
 +            return self
 +        }
 +        var drafts = self.shelvedDrafts
-+        drafts.insert(draft, at: min(index, drafts.count))
++        drafts.insert(draft, at: min(index ?? 0, drafts.count))
 +        return self.withUpdatedShelvedDrafts(drafts)
 +            .withUpdatedReplyMessageSubject(nil)
 +            .withUpdatedSendMessageEffect(nil)
@@ -252,14 +257,48 @@ index e50d5d39..2c224752 100644
 +            .withUpdatedComposeInputState(ChatTextInputState(inputText: NSAttributedString(string: "")))
 +    }
 +    
-+    /// Puts a deleted draft back where it was, unless the shelf has filled up since.
++    /// Puts a deleted draft back where it was, even past the limit: the shelf may have had more drafts than that.
 +    public func withDeletedDraftReturned(_ draft: ShelvedDraft, at index: Int) -> ChatInterfaceState {
-+        guard self.shelvedDrafts.count < ChatInterfaceState.maxShelvedDrafts, !self.shelvedDrafts.contains(where: { $0.id == draft.id }) else {
++        guard !self.shelvedDrafts.contains(where: { $0.id == draft.id }) else {
 +            return self
 +        }
 +        var drafts = self.shelvedDrafts
 +        drafts.insert(draft, at: min(index, drafts.count))
 +        return self.withUpdatedShelvedDrafts(drafts)
++    }
++    
++    /// This screen's state when another screen of the same chat has changed the stored shelf since: that shelf, with the
++    /// text and reply that were stored with it, as a draft may have moved between the shelf and the field there. Text this
++    /// screen has and the stored state does not is never dropped: it stays in the field, or becomes a draft (under
++    /// `draftId`, even past the limit) when the stored state has a text of its own for the field.
++    public func withShelvedDrafts(from stored: ChatInterfaceState, draftId: Int64) -> ChatInterfaceState {
++        if stored.shelvedDrafts == self.shelvedDrafts {
++            return self
++        }
++        var drafts = stored.shelvedDrafts
++        if let draft = self.composedDraft(id: draftId) {
++            // The same text, or one continued on the other screen, with the same reply: "Ok" to one message is not the
++            // start of "Ok, tomorrow" to another. A table or a photo alone has no text to compare.
++            let text = draft.inputState.inputText.string
++            let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
++            let isKept = ([(stored.composeInputState, stored.replyMessageSubject)] + drafts.map { ($0.inputState, $0.replyMessageSubject) }).contains(where: { inputState, replyMessageSubject in
++                if let reply = draft.replyMessageSubject, reply != replyMessageSubject {
++                    return false
++                }
++                return inputState.content == draft.inputState.content || (hasText && inputState.inputText.string.hasPrefix(text))
++            })
++            if !isKept {
++                if stored.composeInputState.content.isEmptyWhitespaceTrimmed {
++                    return self.withUpdatedShelvedDrafts(drafts)
++                }
++                drafts.insert(draft, at: 0)
++            }
++        }
++        return self.withUpdatedShelvedDrafts(drafts)
++            .withUpdatedReplyMessageSubject(stored.replyMessageSubject)
++            .withUpdatedSendMessageEffect(stored.sendMessageEffect)
++            .withUpdatedComposeDisableUrlPreviews(stored.composeDisableUrlPreviews)
++            .withUpdatedComposeInputState(stored.composeInputState)
 +    }
 +    
 +    /// Takes a draft back into the composer, with its reply. Text already written there takes the draft's place on the
@@ -288,7 +327,7 @@ index e50d5d39..2c224752 100644
  
      public static func parse(_ state: OpaqueChatInterfaceState) -> ChatInterfaceState {
 diff --git a/submodules/ChatInterfaceState/Tests/ChatInterfaceStatePersistenceTests.swift b/submodules/ChatInterfaceState/Tests/ChatInterfaceStatePersistenceTests.swift
-index cbb39a4f..4a3a2524 100644
+index cbb39a4f..0a18a336 100644
 --- a/submodules/ChatInterfaceState/Tests/ChatInterfaceStatePersistenceTests.swift
 +++ b/submodules/ChatInterfaceState/Tests/ChatInterfaceStatePersistenceTests.swift
 @@ -1,4 +1,5 @@
@@ -297,7 +336,7 @@ index cbb39a4f..4a3a2524 100644
  import TelegramCore
  @testable import ChatInterfaceState
  
-@@ -56,4 +57,126 @@ final class ChatInterfaceStatePersistenceTests: XCTestCase {
+@@ -56,4 +57,280 @@ final class ChatInterfaceStatePersistenceTests: XCTestCase {
  
          XCTAssertEqual(restored.composeDisableUrlPreviews, ["https://okinawaguide.org/"])
      }
@@ -399,6 +438,90 @@ index cbb39a4f..4a3a2524 100644
 +        XCTAssertTrue(state.shelvedDrafts.isEmpty)
 +    }
 +
++    /// The same chat open twice: the first screen was opened with `state`, then the second one changed it.
++    func testAScreenDoesNotEraseADraftPutAsideOnAnotherOne() {
++        let first = self.shelf(1)
++        let stored = first
++            .withUpdatedComposeInputState(self.text("Later"))
++            .withUpdatedReplyMessageSubject(self.reply(7))
++            .withComposedTextShelved(id: 2)
++
++        let saved = first.withShelvedDrafts(from: stored, draftId: 30)
++        XCTAssertEqual(self.texts(saved), ["Later", "1"])
++        XCTAssertEqual(saved.shelvedDrafts.first?.replyMessageSubject, self.reply(7))
++        XCTAssertTrue(saved.composeInputState.isEmpty)
++
++        // The text was in both fields: here it does not stay beside its own draft.
++        let written = first.withUpdatedComposeInputState(self.text("Later")).withUpdatedReplyMessageSubject(self.reply(7))
++        XCTAssertTrue(written.withShelvedDrafts(from: stored, draftId: 30).composeInputState.isEmpty)
++        XCTAssertNil(written.withShelvedDrafts(from: stored, draftId: 30).replyMessageSubject)
++    }
++
++    func testADraftTakenBackOnAnotherScreenStaysInTheField() {
++        let first = ChatInterfaceState()
++            .withUpdatedComposeInputState(self.text("Later"))
++            .withUpdatedReplyMessageSubject(self.reply(7))
++            .withComposedTextShelved(id: 1)
++
++        let taken = first.withShelvedDrafts(from: first.withShelvedDraftRestored(id: 1, replacementId: 20), draftId: 30)
++        XCTAssertTrue(taken.shelvedDrafts.isEmpty)
++        XCTAssertEqual(taken.composeInputState.inputText.string, "Later")
++        XCTAssertEqual(taken.replyMessageSubject, self.reply(7))
++
++        let deleted = first.withShelvedDrafts(from: first.withUpdatedShelvedDrafts([]), draftId: 30)
++        XCTAssertTrue(deleted.shelvedDrafts.isEmpty)
++        XCTAssertTrue(deleted.composeInputState.isEmpty)
++    }
++
++    func testTextWrittenOnlyHereStaysWhenTheStoredShelfChanged() {
++        let written = self.shelf(1).withUpdatedComposeInputState(self.text("Mine")).withUpdatedReplyMessageSubject(self.reply(9))
++
++        let saved = written.withShelvedDrafts(from: self.shelf(2), draftId: 30)
++        XCTAssertEqual(self.texts(saved), ["2", "1"])
++        XCTAssertEqual(saved.composeInputState.inputText.string, "Mine")
++        XCTAssertEqual(saved.replyMessageSubject, self.reply(9))
++
++        // With the same shelf nothing else is taken over.
++        XCTAssertEqual(written.withShelvedDrafts(from: self.shelf(1), draftId: 30), written)
++    }
++
++    /// The first screen was left with "Short" in the field. On the other one the draft was then taken back into the field.
++    func testNeitherTextIsLostWhenADraftWasTakenBackOnAnotherScreen() {
++        let first = ChatInterfaceState()
++            .withUpdatedComposeInputState(self.text("Later"))
++            .withUpdatedReplyMessageSubject(self.reply(7))
++            .withComposedTextShelved(id: 1)
++            .withUpdatedComposeInputState(self.text("Short"))
++            .withUpdatedReplyMessageSubject(self.reply(9))
++
++        // The text was continued there first, and is on the shelf once.
++        let continued = first.withShelvedDrafts(from: first
++            .withUpdatedComposeInputState(self.text("Short and more"))
++            .withShelvedDraftRestored(id: 1, replacementId: 20), draftId: 30)
++        XCTAssertEqual(continued.composeInputState.inputText.string, "Later")
++        XCTAssertEqual(continued.replyMessageSubject, self.reply(7))
++        XCTAssertEqual(self.texts(continued), ["Short and more"])
++        XCTAssertEqual(continued.shelvedDrafts.first?.replyMessageSubject, self.reply(9))
++
++        // The field was empty there: the text was erased, or not saved yet when that screen opened.
++        let empty = first.withShelvedDrafts(from: first
++            .withUpdatedComposeInputState(self.text(""))
++            .withShelvedDraftRestored(id: 1, replacementId: 20), draftId: 30)
++        XCTAssertEqual(empty.composeInputState.inputText.string, "Later")
++        XCTAssertEqual(empty.replyMessageSubject, self.reply(7))
++        XCTAssertEqual(self.texts(empty), ["Short"])
++        XCTAssertEqual(empty.shelvedDrafts.first?.id, 30)
++        XCTAssertEqual(empty.shelvedDrafts.first?.replyMessageSubject, self.reply(9))
++    }
++
++    func testTextWrittenOnlyHereIsKeptEvenWhenTheStoredShelfIsFull() {
++        let written = self.shelf(4).withUpdatedComposeInputState(self.text("Mine"))
++
++        let saved = written.withShelvedDrafts(from: self.shelf(5).withUpdatedComposeInputState(self.text("Theirs")), draftId: 30)
++        XCTAssertEqual(saved.composeInputState.inputText.string, "Theirs")
++        XCTAssertEqual(self.texts(saved), ["Mine", "5", "4", "3", "2", "1"])
++    }
++
 +    func testTheShelfKeepsAtMostFiveDrafts() {
 +        let full = self.shelf(5)
 +        XCTAssertEqual(ChatInterfaceState.maxShelvedDrafts, 5)
@@ -412,7 +535,14 @@ index cbb39a4f..4a3a2524 100644
 +        XCTAssertEqual(self.texts(sixth.withShelvedDraftRestored(id: 3, replacementId: 6)), ["5", "4", "6", "2", "1"])
 +    }
 +
-+    func testAnUndoneDeletionReturnsTheDraftToItsPlaceOnlyWhileThereIsRoom() {
++    /// Two screens of the same chat can leave more than five drafts, see above.
++    private func shelfOfSix() -> ChatInterfaceState {
++        return self.shelf(4)
++            .withUpdatedComposeInputState(self.text("Mine"))
++            .withShelvedDrafts(from: self.shelf(5).withUpdatedComposeInputState(self.text("Theirs")), draftId: 30)
++    }
++
++    func testAnUndoneDeletionReturnsTheDraftToItsPlace() {
 +        let full = self.shelf(5)
 +        let deleted = full.shelvedDrafts[1]
 +        let four = full.withUpdatedShelvedDrafts(full.shelvedDrafts.filter { $0.id != deleted.id })
@@ -420,8 +550,71 @@ index cbb39a4f..4a3a2524 100644
 +        XCTAssertEqual(four.withDeletedDraftReturned(deleted, at: 1), full)
 +        XCTAssertEqual(full.withDeletedDraftReturned(deleted, at: 1), full)
 +
-+        let filledUp = four.withUpdatedComposeInputState(self.text("6")).withComposedTextShelved(id: 6)
-+        XCTAssertEqual(filledUp.withDeletedDraftReturned(deleted, at: 1), filledUp)
++        // Past the limit too: the text is not lost.
++        let six = self.shelfOfSix()
++        XCTAssertEqual(six.shelvedDrafts.count, 6)
++        for (index, draft) in six.shelvedDrafts.enumerated() {
++            let five = six.withUpdatedShelvedDrafts(six.shelvedDrafts.filter { $0.id != draft.id })
++            XCTAssertEqual(five.withDeletedDraftReturned(draft, at: index), six)
++        }
++    }
++
++    /// Undo after the draft's reply replaced the chosen one puts the draft back.
++    func testAnUndoneRestoreReturnsTheDraftToAShelfOfSix() {
++        let six = self.shelfOfSix().withUpdatedComposeInputState(self.text(""))
++        let restored = six.withShelvedDraftRestored(id: 4, replacementId: 40)
++        XCTAssertEqual(restored.shelvedDrafts.count, 5)
++        XCTAssertEqual(restored.withComposedTextShelved(id: 4), restored)
++
++        let undone = restored.withComposedTextShelved(id: 4, at: 2)
++        XCTAssertEqual(self.texts(undone), ["Mine", "5", "4", "3", "2", "1"])
++        XCTAssertTrue(undone.composeInputState.isEmpty)
++    }
++
++    /// "Ok" to one message is not the start of "Ok, tomorrow" to another.
++    func testAShortTextWithItsOwnReplyIsKept() {
++        let short = self.shelf(1).withUpdatedComposeInputState(self.text("Ok")).withUpdatedReplyMessageSubject(self.reply(9))
++        let stored = self.shelf(2).withUpdatedComposeInputState(self.text("Ok, tomorrow")).withUpdatedReplyMessageSubject(self.reply(7))
++
++        let saved = short.withShelvedDrafts(from: stored, draftId: 30)
++        XCTAssertEqual(saved.composeInputState.inputText.string, "Ok, tomorrow")
++        XCTAssertEqual(saved.replyMessageSubject, self.reply(7))
++        XCTAssertEqual(self.texts(saved), ["Ok", "2", "1"])
++        XCTAssertEqual(saved.shelvedDrafts.first?.replyMessageSubject, self.reply(9))
++
++        // Continued on the other screen, with the reply it had or one chosen there since.
++        let continued = short.withShelvedDrafts(from: stored.withUpdatedReplyMessageSubject(self.reply(9)), draftId: 30)
++        XCTAssertEqual(self.texts(continued), ["2", "1"])
++        let withoutReply = short.withUpdatedReplyMessageSubject(nil).withShelvedDrafts(from: stored, draftId: 30)
++        XCTAssertEqual(self.texts(withoutReply), ["2", "1"])
++    }
++
++    /// The field is cleared of a sent message only while it still holds that message.
++    func testATextWrittenAfterASendIsNotTheSentMessage() {
++        let sent = ChatInterfaceState().withUpdatedComposeInputState(self.text("Sent")).withUpdatedReplyMessageSubject(self.reply(7))
++
++        let moved = sent.withUpdatedComposeInputState(ChatTextInputState(inputText: NSAttributedString(string: "Sent"), selectionRange: 0 ..< 2))
++        XCTAssertTrue(moved.hasSameComposedMessage(as: sent))
++        XCTAssertTrue(sent.withUpdatedShelvedDrafts(self.shelf(2).shelvedDrafts).hasSameComposedMessage(as: sent))
++
++        XCTAssertFalse(sent.withUpdatedComposeInputState(self.text("New")).hasSameComposedMessage(as: sent))
++        XCTAssertFalse(sent.withUpdatedComposeInputState(self.text("Sent, and more")).hasSameComposedMessage(as: sent))
++        XCTAssertFalse(sent.withUpdatedReplyMessageSubject(self.reply(9)).hasSameComposedMessage(as: sent))
++        XCTAssertFalse(ChatInterfaceState().hasSameComposedMessage(as: sent))
++    }
++
++    /// A table has no plain text, so it cannot be taken for the beginning of another text.
++    func testATableWrittenOnlyHereIsKept() {
++        let table = ChatInputContent(blocks: [.table(ChatInputTable(
++            columns: [ChatInputColumnSpec(width: 10.0)],
++            rows: [ChatInputTableRow(cells: [ChatInputTableCell(runs: [ChatInputRun(text: "Cell")])])]
++        ))])
++        let written = self.shelf(1).withUpdatedComposeInputState(ChatTextInputState(content: table, selectionRange: 0 ..< 0))
++
++        let saved = written.withShelvedDrafts(from: self.shelf(2).withUpdatedComposeInputState(self.text("Theirs")), draftId: 30)
++        XCTAssertEqual(saved.composeInputState.inputText.string, "Theirs")
++        XCTAssertEqual(saved.shelvedDrafts.map { $0.id }, [30, 2, 1])
++        XCTAssertEqual(saved.shelvedDrafts.first?.inputState.content, table)
 +    }
  }
 diff --git a/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageActionSheetController.swift b/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageActionSheetController.swift
@@ -809,6 +1002,192 @@ index ed6f4402..03478ada 100644
          "//submodules/TelegramUI/Components/MessageWidget/MessageWidget",
          "//submodules/TelegramUI/Components/Chat/ChatMessageWidgetBubbleContentNode",
          "//submodules/TelegramUI/Components/LegacyChatHeaderPanelComponent",
+diff --git a/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelDictation.swift b/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelDictation.swift
+index 1e40951f..39f8185c 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelDictation.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelDictation.swift
+@@ -349,6 +349,10 @@ final class ChatTextInputPanelDictation {
+         }
+     }
+ 
++    /// The live card's text on its way down into the field, to be sent once it is in (`sendLiveText`).
++    final class LandingSend {
++    }
++
+     /// What the second field comes up out of on Undo (`splitBackToVoice`): the field as it was (in its glass
+     /// container) and its text as it was drawn (in the overlay) with where the text's first and last characters were,
+     /// the field's Enhance control as it was, and the transition the chat changes back on.
+@@ -411,6 +415,9 @@ final class ChatTextInputPanelDictation {
+     weak var liveEndedRecorder: ManagedAudioRecorder?
+     /// The card's text was sent in place of its voice draft and the field does not show yet whether it went.
+     var liveSend: LiveSend?
++    /// Send was pressed on the card and its text is still going down into the field. Nil once it is not to go: another
++    /// text is in the field by then.
++    var landingSend: LandingSend?
+     /// The voice draft is going because Edit or Enhance took its text (the panel breaks its waveform up into dust, or
+     /// pushes it out of the field), or coming back because Undo returned it (the waveform gathers back). Read once.
+     var voiceDraftPushOut = false
+@@ -479,7 +486,7 @@ final class ChatTextInputPanelDictation {
+     #endif
+     private var heldTranscript: (transcript: ChatInputDictationSession.Transcript, session: Session)?
+ 
+-    init(panel: ChatTextInputPanelNode) {
++    init(panel: ChatTextInputPanelNode?) {
+         self.panel = panel
+         self.textEffect.apply = { [weak self] runs in
+             self?.panel?.richTextInputNode?.setTransientTextColors(runs.map { (range: $0.range, color: $0.color) })
+@@ -959,6 +966,26 @@ final class ChatTextInputPanelDictation {
+         }
+     }
+ 
++    /// The chat puts the field's text aside or replaces it. A text still being typed in word by word is all there first:
++    /// what is put aside is the whole of it.
++    func composedTextWillBeReplaced() {
++        if let typing = self.typing, let panel = self.panel, panel.inputTextState.content.plainText == (typing.writtenPlainText ?? typing.basePlainText) {
++            let target = typing.target
++            self.stopTyping()
++            self.textEffect.clear()
++            panel.interfaceInteraction?.updateTextInputStateAndMode { _, inputMode in
++                return (target, inputMode)
++            }
++        }
++        // Send was pressed for the dictated text, and would go with whatever the field holds once it is recognized, or
++        // once the live card has come down into it.
++        self.current?.sendsWhenFinished = false
++        self.landingSend = nil
++        self.userEditedText()
++        // Also while it is enhancing: failed, it would leave its Undo over the text that comes now.
++        self.dismissEnhance()
++    }
++
+     /// The panel stays on screen for another chat (a forum's topics share it): nothing of the dictation or of an
+     /// enhancement may touch that chat's text.
+     func chatLocationUpdated(_ chatLocation: ChatLocation) {
+@@ -986,6 +1013,7 @@ final class ChatTextInputPanelDictation {
+         }
+         self.keyboardAwait = nil
+         self.liveSend = nil
++        self.landingSend = nil
+         self.recordingTap = nil
+         self.isHoldingText = false
+         self.heldTranscript = nil
+diff --git a/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelDictationLive.swift b/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelDictationLive.swift
+index 6ab5266d..52389fb3 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelDictationLive.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelDictationLive.swift
+@@ -1484,20 +1484,24 @@ extension ChatTextInputPanelDictation {
+         live.session = nil
+         self.haptic.impact(.medium)
+ 
++        let landingSend = LandingSend()
++        self.landingSend = landingSend
+         let composition = ChatInputDictationComposition(initialState: panel.inputTextState)
+         let state = composition.written(ChatInputDictationSession.Transcript(finalized: text, volatile: "")).state
+         // On the islands' curve either way: the glass and what is in it move as one.
+         let transition: ContainedViewLayoutTransition = ChatTextInputPanelDictation.liveMoveTransition
+         let runMerge = self.mergeLive(live, fieldTextLocation: composition.transcriptLocation, transition: transition, landed: { [weak self, weak panel] in
+             Queue.mainQueue().justDispatch {
+-                guard let panel else {
++                // Nil or another one: the chat has put another text into the field on the way.
++                guard let self, let panel, self.landingSend === landingSend else {
+                     return
+                 }
+-                if let self, let liveSend {
++                self.landingSend = nil
++                if let liveSend {
+                     self.liveSend = liveSend
+                 }
+                 panel.sendButtonPressed()
+-                if let self, let liveSend {
++                if let liveSend {
+                     self.checkLiveSend(liveSend, attempt: 0)
+                 }
+             }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift b/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift
+index 22e73b77..7881fc05 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift
+@@ -6688,6 +6688,12 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
+         return self.dictationStorage?.liveTextRefused() ?? false
+     }
+ 
++    /// The chat is about to put another text into the field, or to take this one out of it (a draft put aside or taken
++    /// back): it counts as an edit, so that nothing the AI does to the text that was there is applied to the new one.
++    public func composedTextWillBeReplaced() {
++        self.dictationStorage?.composedTextWillBeReplaced()
++    }
++
+     /// The next dictation starts in the language this one was found to be in.
+     func recordDictationLanguage(_ language: String) {
+         guard let context = self.context else {
+diff --git a/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Tests/ChatTextInputPanelDictationReplacedTextTests.swift b/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Tests/ChatTextInputPanelDictationReplacedTextTests.swift
+new file mode 100644
+index 00000000..bb98dd67
+--- /dev/null
++++ b/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Tests/ChatTextInputPanelDictationReplacedTextTests.swift
+@@ -0,0 +1,62 @@
++import XCTest
++import AccountContext
++import TelegramCore
++import TextFormat
++import ChatInputDictation
++@testable import ChatTextInputPanelNode
++
++/// The chat puts another text into the field (a draft put aside or taken back): nothing that belongs to the text that was
++/// there may change the new one, bring the old one back over it, or send it.
++final class ChatTextInputPanelDictationReplacedTextTests: XCTestCase {
++    private func dictationWithEnhance(isProcessing: Bool) -> (ChatTextInputPanelDictation, ChatTextInputPanelDictation.Enhance) {
++        let dictation = ChatTextInputPanelDictation(panel: nil)
++        let enhance = ChatTextInputPanelDictation.Enhance(view: ChatInputDictationEnhanceView())
++        enhance.originalState = ChatTextInputState(inputText: NSAttributedString(string: "Dictated"))
++        enhance.isProcessing = isProcessing
++        dictation.enhance = enhance
++        return (dictation, enhance)
++    }
++
++    /// The rewrite may still fail, which would leave the control with the Undo of the old text.
++    func testEnhanceStillWorkingGoesWithItsText() {
++        let (dictation, enhance) = self.dictationWithEnhance(isProcessing: true)
++        dictation.composedTextWillBeReplaced()
++        XCTAssertNil(dictation.enhance)
++        XCTAssertTrue(enhance.isDismissing)
++    }
++
++    func testEnhanceThatIsDoneGoesWithItsText() {
++        let (dictation, enhance) = self.dictationWithEnhance(isProcessing: false)
++        dictation.composedTextWillBeReplaced()
++        XCTAssertNil(dictation.enhance)
++        XCTAssertTrue(enhance.isDismissing)
++    }
++
++    /// Typing keeps the control while it works, as before: only another text takes it away.
++    func testTypingKeepsEnhanceWhileItWorks() {
++        let (dictation, enhance) = self.dictationWithEnhance(isProcessing: true)
++        dictation.userEditedText()
++        XCTAssertTrue(dictation.enhance === enhance)
++    }
++
++    /// The live card's text goes as a message once it has come down into the field, unless another text is there by then.
++    func testTheLiveCardsSendDoesNotTakeAnotherText() {
++        let dictation = ChatTextInputPanelDictation(panel: nil)
++        dictation.landingSend = ChatTextInputPanelDictation.LandingSend()
++        dictation.composedTextWillBeReplaced()
++        XCTAssertNil(dictation.landingSend)
++    }
++
++    /// A forum's topics share the panel.
++    func testTheLiveCardsSendDoesNotGoToAnotherTopic() {
++        let peerId = EnginePeer.Id(namespace: Namespaces.Peer.CloudChannel, id: EnginePeer.Id.Id._internalFromInt64Value(1))
++        let dictation = ChatTextInputPanelDictation(panel: nil)
++        dictation.chatLocationUpdated(.peer(id: peerId))
++        dictation.landingSend = ChatTextInputPanelDictation.LandingSend()
++        dictation.chatLocationUpdated(.peer(id: peerId))
++        XCTAssertNotNil(dictation.landingSend)
++
++        dictation.chatLocationUpdated(.replyThread(message: ChatReplyThreadMessage(peerId: peerId, threadId: 2, channelMessageId: nil, isChannelPost: false, isForumPost: true, isMonoforumPost: false, maxMessage: nil, maxReadIncomingMessageId: nil, maxReadOutgoingMessageId: nil, unreadCount: 0, initialFilledHoles: IndexSet(), initialAnchor: .automatic, isNotAvailable: false)))
++        XCTAssertNil(dictation.landingSend)
++    }
++}
 diff --git a/submodules/TelegramUI/Components/Chat/ShelvedDraftsPanelComponent/BUILD b/submodules/TelegramUI/Components/Chat/ShelvedDraftsPanelComponent/BUILD
 new file mode 100644
 index 00000000..4fd3c82d
@@ -1349,8 +1728,36 @@ index 36e9aaa0..026f8397 100644
          |> mapToSignal { messageList in
              return engine.data.get(EngineDataMap(
                  messageList.compactMap { item -> TelegramEngine.EngineData.Item.Messages.ChatListIndex? in
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
+index bacb57f8..75856eac 100644
+--- a/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
+@@ -901,13 +901,22 @@ extension ChatControllerImpl {
+             enableSendAnimationV2 = true
+         }
+         
+-        self.chatDisplayNode.setupSendActionOnViewUpdate = { [weak self] f, messageCorrelationId in
++        self.chatDisplayNode.setupSendActionOnViewUpdate = { [weak self] action, messageCorrelationId in
+             //print("setup layoutActionOnViewTransition")
+ 
+             guard let self else {
+                 return
+             }
++            // Once: the field may hold a new text by the time the history shows the message.
++            var isPerformed = false
++            let f: () -> Void = {
++                if !isPerformed {
++                    isPerformed = true
++                    action()
++                }
++            }
+             self.layoutActionOnViewTransitionAction = f
++            self.layoutActionOnViewTransitionComposer = self.presentationInterfaceState.interfaceState
+             
+             if !enableSendAnimationV2 {
+                 self.chatDisplayNode.historyNode.pinToTopStableId = nil
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatMessageDisplaySendMessageOptions.swift b/submodules/TelegramUI/Sources/Chat/ChatMessageDisplaySendMessageOptions.swift
-index 1001ce26..036ea760 100644
+index 1001ce26..2abdfac2 100644
 --- a/submodules/TelegramUI/Sources/Chat/ChatMessageDisplaySendMessageOptions.swift
 +++ b/submodules/TelegramUI/Sources/Chat/ChatMessageDisplaySendMessageOptions.swift
 @@ -257,6 +257,15 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
@@ -1360,7 +1767,7 @@ index 1001ce26..036ea760 100644
 +            // Finish Later, for a written text (not a recording or a forward): the same menu that sends it also puts it aside.
 +            var finishLater: (() -> Bool)?
 +            let interfaceState = selfController.presentationInterfaceState.interfaceState
-+            if mediaPreview == nil, selfController.chatDisplayNode.canShelveDrafts, interfaceState.forwardMessageIds == nil, interfaceState.postSuggestionState == nil, !interfaceState.composeInputState.content.isEmptyWhitespaceTrimmed {
++            if mediaPreview == nil, selfController.chatDisplayNode.canShelveDrafts, interfaceState.forwardMessageIds == nil, interfaceState.postSuggestionState == nil, selfController.chatDisplayNode.hasInputFieldWithoutReply, !interfaceState.composeInputState.content.isEmptyWhitespaceTrimmed {
 +                finishLater = { [weak selfController] in
 +                    return selfController?.chatDisplayNode.shelveComposedText() ?? false
 +                }
@@ -1379,8 +1786,135 @@ index 1001ce26..036ea760 100644
                  )),
                  hasEntityKeyboard: hasEntityKeyboard,
                  gesture: gesture,
+diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
+index 51ea8df4..b162fe33 100644
+--- a/submodules/TelegramUI/Sources/ChatController.swift
++++ b/submodules/TelegramUI/Sources/ChatController.swift
+@@ -250,6 +250,15 @@ struct ScrolledToMessageId: Equatable {
+     var allowedReplacementDirection: AllowedReplacementDirections
+ }
+ 
++/// Where a chat's interface state is stored: Saved Messages as a thread is the chat itself.
++func storedInterfaceStateLocation(_ chatLocation: ChatLocation, accountPeerId: EnginePeer.Id) -> (peerId: EnginePeer.Id, threadId: Int64?)? {
++    guard let peerId = chatLocation.peerId else {
++        return nil
++    }
++    let threadId = chatLocation.threadId
++    return (peerId, peerId == accountPeerId && threadId == peerId.toInt64() ? nil : threadId)
++}
++
+ public final class ChatControllerImpl: TelegramBaseController, ChatController, GalleryHiddenMediaTarget, UIDropInteractionDelegate, NotificationOpenHeldChat {    
+     var validLayout: ContainerViewLayout?
+     
+@@ -711,6 +720,8 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+     }
+     
+     var layoutActionOnViewTransitionAction: (() -> Void)?
++    /// The composer when that action was set up: what it is to clear.
++    var layoutActionOnViewTransitionComposer: ChatInterfaceState?
+     
+     var lastPostedScheduledMessagesToastTimestamp: Double = 0.0
+     var postedScheduledMessagesEventsDisposable: Disposable?
+@@ -7766,6 +7777,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+         // The chat's unread counters are on screen again: asked again if it was away.
+         self.context.account.viewTracker.updateMessageCounterContextShown(context: self.messageCounterContext, isShown: true)
+         
++        if self.didAppear {
++            self.updateShelvedDraftsFromStored()
++        }
+         self.didAppear = true
+         
+         if self.companionEventsDisposable == nil {
+@@ -8239,6 +8253,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+         self.historyReadsSuspendedWhileCovered = false
+         self.updateIsOnScreen()
+         self.saveInterfaceState()
++        self.shelvedDraftsChangeLocation = nil
+         
+         self.dismissAllTooltips()
+         
+@@ -8264,6 +8279,46 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+         self.walletTransferAnimation?.cancelAll()
+     }
+     
++    /// Where this screen itself changed the shelf of drafts since it appeared. Its shelf is then newer than the stored one;
++    /// otherwise another screen of the same chat may have changed what is stored, and that is kept.
++    private var shelvedDraftsChangeLocation: (peerId: EnginePeer.Id?, threadId: Int64?)?
++    
++    func markShelvedDraftsChanged() {
++        self.shelvedDraftsChangeLocation = (self.chatLocation.peerId, self.chatLocation.threadId)
++    }
++    
++    private var hasChangedShelvedDrafts: Bool {
++        guard let location = self.shelvedDraftsChangeLocation else {
++            return false
++        }
++        return location.peerId == self.chatLocation.peerId && location.threadId == self.chatLocation.threadId
++    }
++    
++    /// Shows the shelf as another screen of the same chat has left it.
++    private func updateShelvedDraftsFromStored() {
++        guard self.chatDisplayNode.canShelveDrafts, !self.hasChangedShelvedDrafts, let (peerId, threadId) = storedInterfaceStateLocation(self.chatLocation, accountPeerId: self.context.account.peerId) else {
++            return
++        }
++        let chatLocation = self.chatLocation
++        let _ = (self.context.engine.peers.getOpaqueChatInterfaceState(peerId: peerId, threadId: threadId)
++        |> deliverOnMainQueue).startStandalone(next: { [weak self] storedState in
++            guard let self, self.chatLocation == chatLocation, !self.hasChangedShelvedDrafts else {
++                return
++            }
++            let stored = storedState.flatMap(ChatInterfaceState.parse) ?? ChatInterfaceState()
++            if stored.shelvedDrafts != self.presentationInterfaceState.interfaceState.shelvedDrafts {
++                let draftId = Int64.random(in: Int64.min ... Int64.max)
++                self.chatDisplayNode.composedTextWillBeReplaced()
++                self.updateChatPresentationInterfaceState(animated: true, interactive: false, { $0.updatedInterfaceState { $0.withShelvedDrafts(from: stored, draftId: draftId) } })
++                if self.presentationInterfaceState.interfaceState.shelvedDrafts != stored.shelvedDrafts {
++                    // This screen's text has become a draft, which only this screen knows of.
++                    self.markShelvedDraftsChanged()
++                    self.saveInterfaceState(includeScrollState: false)
++                }
++            }
++        })
++    }
++    
+     func saveInterfaceState(includeScrollState: Bool = true) {
+         if case .messageOptions = self.subject {
+             return
+@@ -8301,8 +8356,10 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+             interfaceState = interfaceState.withUpdatedHistoryScrollState(scrollState)
+         }
+         interfaceState = interfaceState.withUpdatedInputLanguage(self.chatDisplayNode.currentTextInputLanguage)
+-        let _ = ChatInterfaceState.update(engine: self.context.engine, peerId: peerId, threadId: threadId, { _ in
+-            return interfaceState
++        let hasChangedShelvedDrafts = self.hasChangedShelvedDrafts
++        let draftId = Int64.random(in: Int64.min ... Int64.max)
++        let _ = ChatInterfaceState.update(engine: self.context.engine, peerId: peerId, threadId: threadId, { current in
++            return hasChangedShelvedDrafts ? interfaceState : interfaceState.withShelvedDrafts(from: current, draftId: draftId)
+         }).startStandalone()
+         
+         self.context.engine.peers.setPerstistentChatInterfaceState(peerId: peerId, state: CodableEntry(self.presentationInterfaceState.persistentData))
+@@ -11437,8 +11494,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+                 interfaceState = interfaceState.withUpdatedComposeInputState(ChatTextInputState())
+                 interfaceState = interfaceState.withUpdatedReplyMessageSubject(nil)
+                 interfaceState = interfaceState.withUpdatedInputLanguage(self.chatDisplayNode.currentTextInputLanguage)
+-                let _ = ChatInterfaceState.update(engine: self.context.engine, peerId: peerId, threadId: currentThreadId, { _ in
+-                    return interfaceState
++                let hasChangedShelvedDrafts = self.hasChangedShelvedDrafts
++                let _ = ChatInterfaceState.update(engine: self.context.engine, peerId: peerId, threadId: currentThreadId, { current in
++                    return hasChangedShelvedDrafts ? interfaceState : interfaceState.withUpdatedShelvedDrafts(current.shelvedDrafts)
+                 }).startStandalone()
+                 let _ = ChatInterfaceState.update(engine: self.context.engine, peerId: peerId, threadId: threadId, { current in
+                     if currentThreadId != EngineMessage.newTopicThreadId {
+@@ -11452,6 +11510,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+                     clearInputState = true
+                 }
+             } else {
++                self.chatDisplayNode.clearSentText()
+                 self.saveInterfaceState()
+                 self.chatDisplayNode.dismissTextInput()
+             }
 diff --git a/submodules/TelegramUI/Sources/ChatControllerNode.swift b/submodules/TelegramUI/Sources/ChatControllerNode.swift
-index ea9b3ab6..54e38905 100644
+index ea9b3ab6..16c114ef 100644
 --- a/submodules/TelegramUI/Sources/ChatControllerNode.swift
 +++ b/submodules/TelegramUI/Sources/ChatControllerNode.swift
 @@ -64,6 +64,7 @@ import LiveLocationHeaderPanelComponent
@@ -1419,7 +1953,7 @@ index ea9b3ab6..54e38905 100644
          if let secondaryInputPanelNode = inputPanelNodes.secondary, !previewing {
              if secondaryInputPanelNode !== self.secondaryInputPanelNode {
                  dismissedSecondaryInputPanelNode = self.secondaryInputPanelNode
-@@ -5363,6 +5385,133 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
+@@ -5363,6 +5385,183 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
          needs.update(peerId: peerId, media: media)
      }
  
@@ -1445,21 +1979,69 @@ index ea9b3ab6..54e38905 100644
 +        if state.interfaceState.editMessage != nil || state.interfaceState.selectionState != nil || state.search != nil {
 +            return false
 +        }
++        // A recording takes the place of the text, and would be sent with the draft's reply.
++        if state.interfaceState.mediaDraftState != nil || state.inputTextPanelState.mediaRecordingState != nil {
++            return false
++        }
++        if state.interfaceState.postSuggestionState != nil {
++            return false
++        }
 +        if case let .media(_, expanded, _) = state.inputMode, expanded != nil {
 +            return false
 +        }
 +        return true
 +    }
 +    
++    /// Some chats take text only as a reply (a channel's direct messages, a closed General topic). Finish Later would take
++    /// the reply away, and with it the field and the draft above it.
++    var hasInputFieldWithoutReply: Bool {
++        if self.chatPresentationInterfaceState.interfaceState.replyMessageSubject == nil {
++            return true
++        }
++        let state = self.chatPresentationInterfaceState.updatedInterfaceState { $0.withUpdatedReplyMessageSubject(nil) }
++        return inputPanelForChatPresentationIntefaceState(state, context: self.context, currentPanel: self.inputPanelNode, currentSecondaryPanel: self.secondaryInputPanelNode, textInputPanelNode: self.textInputPanelNode, chatControllerInteraction: self.controllerInteraction, interfaceInteraction: self.interfaceInteraction).primary is ChatTextInputPanelNode
++    }
++    
 +    private func updateShelvedDrafts(_ f: @escaping (ChatInterfaceState) -> ChatInterfaceState) {
++        self.controller?.markShelvedDraftsChanged()
 +        self.controller?.updateChatPresentationInterfaceState(transition: .animated(duration: 0.4, curve: .spring), interactive: true, saveInterfaceState: true, { state in
 +            return state.updatedInterfaceState(f)
 +        })
 +    }
 +    
++    /// A message just sent stays in the field until the history shows it. The field is emptied now, so that the text does not
++    /// become a draft too, and the draft taken back is not emptied with it. A text written since stays: the history may never
++    /// show the message (a scheduled one is not in it), and the clear set up for it would take that text instead.
++    func clearSentText() {
++        guard let controller = self.controller, let action = controller.layoutActionOnViewTransitionAction else {
++            return
++        }
++        if let composer = controller.layoutActionOnViewTransitionComposer, !controller.presentationInterfaceState.interfaceState.hasSameComposedMessage(as: composer) {
++            self.cancelClearingSentText()
++            return
++        }
++        controller.layoutActionOnViewTransitionAction = nil
++        controller.layoutActionOnViewTransitionComposer = nil
++        action()
++    }
++    
++    /// The field is not to be emptied: the message was refused, or another text is in the field by now.
++    private func cancelClearingSentText() {
++        self.historyNode.layoutActionOnViewTransition = nil
++        self.controller?.layoutActionOnViewTransitionAction = nil
++        self.controller?.layoutActionOnViewTransitionComposer = nil
++    }
++    
++    /// Before a draft changes the field: an AI rewrite of the text there, or its Undo, would write over the draft.
++    func composedTextWillBeReplaced() {
++        (self.inputPanelNode as? ChatTextInputPanelNode)?.composedTextWillBeReplaced()
++    }
++    
 +    /// Finish Later: the composer's text and reply go to the shelf above the field. False when the shelf is full, and the
 +    /// text stays in the field.
 +    func shelveComposedText() -> Bool {
++        self.clearSentText()
++        self.composedTextWillBeReplaced()
 +        if self.chatPresentationInterfaceState.interfaceState.shelvedDrafts.count >= ChatInterfaceState.maxShelvedDrafts {
 +            // Once the menu has put the text back into the field.
 +            Queue.mainQueue().after(0.4) { [weak self] in
@@ -1470,7 +2052,7 @@ index ea9b3ab6..54e38905 100644
 +            }
 +            return false
 +        }
-+        // The new draft may take the place an Undo would need.
++        // An Undo after this would take the shelf past its limit.
 +        self.shelvedDraftsUndoToast?.dismiss()
 +        
 +        let id = Int64.random(in: Int64.min ... Int64.max)
@@ -1479,6 +2061,8 @@ index ea9b3ab6..54e38905 100644
 +    }
 +    
 +    private func restoreShelvedDraft(id: Int64, keepReply: Bool) {
++        self.clearSentText()
++        self.composedTextWillBeReplaced()
 +        let previousState = self.chatPresentationInterfaceState.interfaceState
 +        guard let index = previousState.shelvedDrafts.firstIndex(where: { $0.id == id }) else {
 +            return
@@ -1493,6 +2077,7 @@ index ea9b3ab6..54e38905 100644
 +        } else if let previousReply = previousState.replyMessageSubject, previousReply != self.chatPresentationInterfaceState.interfaceState.replyMessageSubject {
 +            // Undo puts the draft back, as it is by then, and the reply chosen before.
 +            let toast = self.presentShelvedDraftsToast(text: strings.Chat_ShelvedDraft_ReplyReplaced, undo: { [weak self] in
++                self?.composedTextWillBeReplaced()
 +                self?.updateShelvedDrafts { interfaceState in
 +                    let updatedState = interfaceState.withComposedTextShelved(id: id, at: index)
 +                    return updatedState == interfaceState ? interfaceState : updatedState.withUpdatedReplyMessageSubject(previousReply)
@@ -1514,9 +2099,8 @@ index ea9b3ab6..54e38905 100644
 +        let toast = self.presentShelvedDraftsToast(text: self.chatPresentationInterfaceState.strings.Chat_ShelvedDraft_Deleted, undo: { [weak self] in
 +            if let self, self.chatPresentationInterfaceState.chatLocation.peerId == chatLocation.peerId, self.chatPresentationInterfaceState.chatLocation.threadId == chatLocation.threadId {
 +                self.updateShelvedDrafts { $0.withDeletedDraftReturned(draft, at: index) }
-+            } else if let peerId = chatLocation.peerId {
-+                // The screen shows another topic by now: the draft returns to its own, stored as `saveInterfaceState` stores it.
-+                let threadId = peerId == context.account.peerId && chatLocation.threadId == peerId.toInt64() ? nil : chatLocation.threadId
++            } else if let (peerId, threadId) = storedInterfaceStateLocation(chatLocation, accountPeerId: context.account.peerId) {
++                // The screen shows another topic by now: the draft returns to its own.
 +                let _ = ChatInterfaceState.update(engine: context.engine, peerId: peerId, threadId: threadId, { $0.withDeletedDraftReturned(draft, at: index) }).startStandalone()
 +            }
 +        })
@@ -1524,7 +2108,7 @@ index ea9b3ab6..54e38905 100644
 +        self.shelvedDraftsUndoToastNeedsComposer = false
 +    }
 +    
-+    /// The toast whose Undo needs a free place on the shelf.
++    /// The toast whose Undo puts a draft back on the shelf.
 +    private weak var shelvedDraftsUndoToast: UndoOverlayController?
 +    /// Its Undo also needs the composer it was shown for, not another topic's.
 +    private var shelvedDraftsUndoToastNeedsComposer: Bool = false
@@ -1553,7 +2137,31 @@ index ea9b3ab6..54e38905 100644
      func openAICompose() {
          Task { @MainActor [weak self] in
              guard let self else {
-@@ -6500,6 +6649,9 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
+@@ -5990,12 +6189,17 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
+                     // refused (the text stays) by this.
+                     if isAccepted {
+                         textInputPanelNode?.textMessageEnqueued()
+-                    } else if textInputPanelNode?.textMessageRefused() == true {
+-                        // Dictation holds a voice behind this text: the field keeps it, with its reply and forward. The
+-                        // clear set up above would otherwise fire on the history's next update of any kind when the send
+-                        // has no correlation id (a forward last, Reduce Motion, scrolled up, commands shown).
+-                        self.historyNode.layoutActionOnViewTransition = nil
+-                        self.controller?.layoutActionOnViewTransitionAction = nil
++                        if scheduleTime != nil && self.chatPresentationInterfaceState.subject != .scheduledMessages {
++                            // `completion` has emptied the field. This history never shows a scheduled message, so the clear
++                            // set up above would wait on, for a text written later.
++                            self.cancelClearingSentText()
++                        }
++                    } else {
++                        let _ = textInputPanelNode?.textMessageRefused()
++                        // The field keeps the text, with its reply and forward. The clear set up above would otherwise fire
++                        // on the history's next update of any kind when the send has no correlation id (a forward last,
++                        // Reduce Motion, scrolled up, commands shown), or empty the field when a draft is put aside.
++                        self.cancelClearingSentText()
+                     }
+                 }
+                 
+@@ -6500,10 +6704,14 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
      }
      
      func prepareSwitchToChatLocation(chatLocation: ChatLocation, historyNode: ChatHistoryListNodeImpl, animationDirection: ChatControllerAnimateInnerChatSwitchDirection?) {
@@ -1563,6 +2171,11 @@ index ea9b3ab6..54e38905 100644
          self.chatLocation = chatLocation
          if historyNode === self.historyNode {
              historyNode.updateChatLocation(chatLocation: chatLocation)
+         } else {
++            self.cancelClearingSentText()
+             self.pendingSwitchToChatLocation = PendingSwitchToChatLocation(
+                 historyNode: historyNode,
+                 animationDirection: animationDirection
 diff --git a/submodules/TelegramUI/Sources/OfflineDemoSeed.swift b/submodules/TelegramUI/Sources/OfflineDemoSeed.swift
 new file mode 100644
 index 00000000..071aeea0
